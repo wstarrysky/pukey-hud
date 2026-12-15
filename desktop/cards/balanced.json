@@ -1,0 +1,23 @@
+{
+  "schema": 2,
+  "slot": "balanced",
+  "name": "综合参考版",
+  "budget_limit": 500,
+  "strategy": {
+    "schema": 1,
+    "id": "balanced-sample-v1",
+    "params": {
+      "match_weight": 0.55,
+      "low_probability": 0.5,
+      "control": 0.35,
+      "carry_weight": 20,
+      "carry_floor": 20,
+      "rescue_calm": true
+    },
+    "evidence": {
+      "parent": "carry-20-rescue-v2",
+      "scope": "仅作插槽示例，未经独立整局胜率验证"
+    }
+  },
+  "rules": []
+}

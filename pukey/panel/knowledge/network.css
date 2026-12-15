@@ -1,0 +1,74 @@
+.pk-net {
+  --net-paper: #190f1b;
+  --net-ink: #fff1d6;
+  --net-label: #eedde7;
+  --net-edge: #79536e;
+  --net-faint: #432535;
+  --net-focus: #ff84ad;
+  --net-active: #561f37;
+  --net-lit: #e477a6;
+  box-sizing: border-box;
+  isolation: isolate;
+  min-width: 0;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 50% 49%, #4a172c82, transparent 60%),
+              radial-gradient(#96608032 .85px, transparent 1.1px) center / 19px 19px, var(--net-paper);
+  color: var(--net-ink);
+  border-radius: 10px;
+}
+#map.pk-net, .pk-net {
+  position: relative;
+  display: grid;
+  grid-template: auto minmax(0,1fr) auto / minmax(0,1fr);
+  gap: 0;
+  padding: 0;
+  height: clamp(420px, 59dvh, 660px);
+  min-height: 0;
+}
+#map.pk-compact, .pk-compact {height:330px}
+.compact #map.pk-compact {height:calc(100dvh - 2px)}
+.pk-net .pk-controls {display:flex; align-items:center; justify-content:space-between; gap:5px; flex-wrap:wrap; padding:6px}
+.pk-net .pk-controls > div {display:flex; gap:2px; align-items:center}
+.pk-net .pk-controls button {
+  font: 500 13px/1.2 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  color: var(--net-label); background: transparent; border:none;
+  padding: 0 9px; min-width:30px; height:30px; min-height:0; border-radius:6px;
+  display:inline-flex; justify-content:center; align-items:center; cursor:pointer;
+}
+.pk-net .pk-controls button[data-cmd] {width:30px; padding:0; font-size:20px}
+.pk-net .pk-controls button:hover {background:var(--net-faint)}
+.pk-net .pk-controls button[aria-pressed=true] {background:var(--net-active);color:var(--net-focus)}
+.pk-net .pk-controls button:focus-visible {outline:2px solid var(--net-focus);outline-offset:0}
+.pk-controls svg {width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round}
+.pk-net .pk-stage {width:100%; height:100%; min-height:0; display:block; user-select:none; touch-action:none; cursor:grab}
+.pk-net .pk-stats {font: 12px/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif; padding:3px 10px 6px; color:var(--net-label); opacity:.85}
+.pk-stage .pk-edge {stroke:var(--net-edge); stroke-width:1.05; fill:none; pointer-events:none}
+.pk-stage .pk-edge.pk-lit {stroke:var(--net-lit); stroke-width:1.35}
+.pk-stage .pk-node {cursor:pointer; outline:none}
+.pk-stage.pk-drag, .pk-stage.pk-drag .pk-node {cursor:grabbing}
+.pk-stage .pk-hit {fill:transparent}
+.pk-stage .pk-dot {fill:var(--net-ink)}
+.pk-stage .pk-node[aria-pressed=true] .pk-dot {fill:var(--net-focus)}
+@media (prefers-reduced-motion:no-preference){
+  .pk-stage .pk-node,.pk-stage .pk-dot {transition:opacity .12s,fill .12s}
+  .pk-stage .pk-node[aria-pressed=true] .pk-hit {animation:net-ring 2.4s ease-in-out infinite alternate}
+}
+@keyframes net-ring {to{stroke:var(--net-ink);stroke-opacity:.6}}
+.pk-stage .pk-muted {opacity:.22}
+.pk-stage text {
+  font: 13px/1.2 "Segoe UI","Microsoft YaHei UI",sans-serif;
+  fill:var(--net-label);stroke:var(--net-paper);stroke-width:3px;stroke-linejoin:round;paint-order:stroke;
+}
+.pk-stage .pk-node[aria-pressed=true] text {font-weight:650;fill:#ffdc95;font-size:14px}
+.pk-stage .pk-node[aria-pressed=true] .pk-hit {stroke:var(--net-lit); stroke-width:1.5}
+.pk-stage .pk-node.pk-hot .pk-dot {fill:var(--net-focus)}
+.pk-stage .pk-node.pk-hot text {fill:var(--net-focus)}
+.pk-stage .pk-node:focus-visible .pk-hit {stroke:var(--net-focus);stroke-width:2}
+#map.pk-expanded, .pk-net.pk-expanded {position:fixed;inset:0;z-index:100;height:100dvh;width:100%;padding:10px;border-radius:0}
+body:has(.pk-expanded) {overflow:hidden}
+@media(max-width:600px) {
+  #map.pk-net:not(.pk-compact):not(.pk-expanded) {height:clamp(340px,52dvh,490px)}
+  .pk-stage text {font-size:12px}
+  .pk-net .pk-controls {padding:4px}
+  .pk-net .pk-controls button {padding:0 6px}
+}

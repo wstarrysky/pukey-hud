@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none';">
+<title>PUKEY · 规则与决策知识图谱</title>
+<style>
+:root{color-scheme:dark;--paper:#150e17;--ink:#fff5e8;--quiet:#d3bfc9;--panel:#271923;--line:#614052;--key:#ffa4c6;--accent:#ff82ac;--active:#511b34;--warn:#ffd38d;--soft:#412c24;--rule:#decbff;--tint:#392947}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:radial-gradient(ellipse at 22% 0,#66113540,transparent 44%),var(--paper);font:15px/1.55 "Segoe UI Variable","Microsoft YaHei UI",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1344px,94%);margin:0 auto;padding:30px 0 50px}
+button,select,input{font:inherit;color:inherit;accent-color:var(--accent)}
+select,button{cursor:pointer;background:var(--panel);border:1px solid var(--line);border-radius:5px;padding:8px 12px}
+button:hover,select:hover{border-color:var(--key)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--key);outline-offset:3px}
+button[aria-pressed=true]{background:var(--accent);color:var(--panel);border-color:var(--accent)}
+h1,h2,h3,p{margin:0}
+header,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between;padding-bottom:20px;border-bottom:1px solid var(--line)}
+h1{font:700 clamp(24px,3.15vw,38px)/1.22 Georgia,"Songti SC",SimSun,serif}
+h2{font-size:20px;font-weight:650}h3{font-size:16px;font-weight:600}
+.kicker{color:var(--accent);font-size:12px;letter-spacing:.14em;font-weight:700;margin-bottom:6px}
+.muted,small{color:var(--quiet);font-size:13px}
+.counts{display:flex;flex-wrap:wrap;gap:13px 28px;align-items:baseline}
+.counts span{display:grid;gap:1px;color:var(--quiet);font-size:13px}
+.counts strong{font:600 25px/1.2 Bahnschrift,"Segoe UI",sans-serif;color:var(--warn)}
+.controls{padding:20px 0 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+#presets{gap:6px}
+.controls label{font-size:13px;color:var(--quiet)}
+select{font-size:14px;color:var(--ink);max-width:100%}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:7px}
+.layout{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(314px,1fr);gap:16px;align-items:start}
+#network{padding:0;overflow:hidden;min-width:0}
+#network #summary{padding:14px 20px;color:var(--quiet)}
+#panel{max-height:clamp(540px,71vh,850px);overflow:auto;scrollbar-width:thin}
+#panelTitle{position:sticky;top:-18px;background:var(--panel);padding:12px 0;z-index:1}
+#panel{padding:18px 22px}
+#panelTitle{display:flex;gap:8px;align-items:center;justify-content:space-between}
+#facts{display:grid;margin-top:13px}
+.fact{border-top:1px solid var(--line);padding:12px 0}
+.fact:last-child{padding-bottom:2px}
+.fact p{font-size:14px;margin:5px 0;overflow-wrap:anywhere}
+.fact small{display:block;overflow-wrap:anywhere;font-family:"Cascadia Mono",Consolas,monospace;font-size:12px}
+summary{cursor:pointer;list-style:none;font-size:14px;font-weight:600}
+summary::-webkit-details-marker{display:none}
+summary:after{content:"+";float:right;color:var(--quiet);font-weight:400}
+details[open]>summary:after{content:"−"}
+.badge{font-weight:500;display:inline-block;padding:2px 6px;color:var(--key);background:var(--active);border-radius:5px;font-size:12px;vertical-align:1px;margin-right:8px}
+.badge[data-state="待证"],.badge[data-state="推演"]{color:var(--warn);background:var(--soft)}
+.badge[data-state="引擎"]{color:var(--rule);background:var(--tint)}
+#summary{padding:12px 0 0;border-top:1px solid var(--line);font-size:14px}
+.bottom{display:grid;grid-template-columns:1.2fr 1fr;gap:16px;margin-top:16px}
+.bottom article{padding:20px 23px;min-width:0;display:grid;gap:13px;align-content:start}
+#drink{width:100%;margin:0}
+.inline{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+table{border-collapse:collapse;width:100%;font-size:14px}
+td,th{border-bottom:1px solid var(--line);padding:9px 0;text-align:right;vertical-align:top}
+th{color:var(--quiet);font-weight:400;font-size:13px}
+th:first-child,td:first-child{text-align:left}
+td:first-child{font-weight:550}
+td:last-child{color:var(--key)}
+#impact,#branch{font-size:14px}
+#val{color:var(--warn);font-size:18px;font-weight:600}
+footer{padding:20px 0 0;color:var(--quiet);font-size:13px}
+#notice{padding:20px;color:var(--warn)}
+.detail-nums{color:var(--warn);font-size:13px;font-weight:500;margin:5px 0;overflow-wrap:anywhere}
+.scope{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;margin:10px 0 0}
+.scope strong{color:var(--key);font-weight:600}
+.scope span{font-size:13px}
+.more{font-size:13px;padding:6px 10px;color:var(--key)}
+.jump{margin-top:6px;font-size:13px;padding:5px 8px}
+#coverage{margin-top:15px;padding:15px 22px}
+#coverage p{margin-top:9px}
+#coverageBody{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(285px,100%),1fr));gap:14px;margin-top:16px}
+#coverageBody section{border-top:1px solid var(--line);padding-top:12px}
+#coverageBody .row{gap:6px;margin-top:7px}
+#coverageBody button{font-size:13px;padding:6px 9px}
+#coverageBody p{font-size:14px;color:var(--quiet)}
+[hidden]{display:none!important}
+@media(max-width:1000px){.layout,.bottom{grid-template-columns:1fr}.controls{align-items:flex-start}#panel{padding:16px 20px;max-height:none}}
+@media(max-width:600px){main{width:94%;padding-top:16px}.controls{padding-top:14px}.counts{gap:14px}.counts strong{font-size:21px}.bottom article{padding:16px 13px}.muted{font-size:12px}button{font-size:14px;min-height:40px}.layout{gap:10px}td,th{font-size:12px}.controls label{display:flex;align-items:center;gap:6px}.controls .row{gap:8px 6px}#panel{padding:14px}h2{font-size:18px}}
+:root:not(.compact) #network{border-top-color:#c64c76}
+#title{color:#ffdca5}
+.badge[data-state="待证"]{color:#ff9f99;background:#521e28}
+#presets button[aria-pressed=true]{font-weight:700;clip-path:polygon(0 8%,35% 5%,33% 0,99% 4%,96% 18%,100% 26%,100% 82%,95% 88%,99% 93%,52% 100%,44% 95%,0 96%,3% 78%,0 73%)}
+.controls .row,.controls label,.controls select{min-width:0;max-width:100%}
+.controls label{display:inline-flex;white-space:nowrap;align-items:center}
+#focus{max-width:min(100%,24ch);text-overflow:ellipsis}
+:root.compact main{width:100%;padding:0}
+.compact header,.compact .controls,.compact #summary,.compact #coverage,.compact .bottom,.compact footer,.compact #panel{display:none}
+.compact .layout{display:block}
+html.compact #map.pk-compact{height:calc(100dvh - 2px);min-height:240px}
+</style>
+<link rel="stylesheet" href="network.css">
+</head>
+<body>
+<main>
+<header>
+<div><div class="kicker">PUKEY　/　公开规则摘要</div><h1>规则与决策知识图谱</h1></div>
+<div class="counts" id="counts" aria-label="图谱范围"></div>
+</header>
+<div id="notice" role="alert">未载入关系数据。请将本页与同目录下的 astra-results 文件夹一起保留。</div>
+<div id="app" hidden>
+<nav class="controls" aria-label="图谱浏览">
+<div id="presets" class="row"></div>
+<div class="row"><label>全部节点　<select id="focus" aria-label="选择节点"></select></label>
+<label>关系　<select id="evidence" aria-label="证据筛选"><option value="all">全部证据</option><option value="direct">仅实测和牌面</option><option value="engine">仅引擎和推演</option><option value="open">仅待证</option></select></label></div>
+</nav>
+<div id="unmatched" role="status" hidden></div>
+<div class="layout">
+<section id="network" class="panel">
+<div id="map" aria-label="知识图谱网络"></div>
+<p id="summary" aria-live="polite"></p>
+</section>
+<aside id="panel" class="panel">
+<div id="panelTitle"><h2 id="title">关系依据</h2><small id="size"></small></div>
+<div id="facts"></div>
+</aside>
+</div>
+<details id="coverage" class="panel">
+<summary>实体覆盖与未证实规则</summary>
+<div class="scope" id="scope"></div>
+<div id="coverageBody"></div>
+<p class="muted">实测回合数取自同一组主线样本。同一回合内重复出现的同一对象只计一次，不同对象的次数可以重叠。未列出次数的项目没有可比较的统计。</p>
+</details>
+<section class="bottom">
+<article class="panel">
+<div class="inline"><h2>醉意变化会影响哪些牌？</h2><label><input type="checkbox" id="fog"> 脑雾 +20</label></div>
+<label for="drink" class="inline"><span>当前醉意</span><output id="val" class="tabular-nums">23 / 40</output></label>
+<input id="drink" type="range" min="0" max="39" step="1" value="23">
+<table aria-label="冷静前后可用门槛变化"><thead><tr><th>手牌</th><th>使用门槛</th><th>当前</th><th id="next">冷静后</th></tr></thead><tbody id="grades"></tbody></table>
+<p id="impact" aria-live="polite"></p>
+<p class="muted">虚构示例，假设已解锁全部等级、未封印，不含其他加成。错乱之钟显示牌面成功率。</p>
+</article>
+<article class="panel">
+<div class="inline"><h2>双饮如何改变分配？</h2><label><input type="checkbox" id="lv"> 对高杯使用祝福</label></div>
+<p class="muted">虚构示例 · 我方余量 8 度，对手余量 9 度。三杯已知，分别为 1、1、5 度。</p>
+<table aria-label="已知酒单下的选择"><thead><tr><th>选择</th><th>我方增加</th><th>对手增加</th><th>我方余量</th></tr></thead><tbody id="plans"></tbody></table>
+<p id="branch" aria-live="polite"></p>
+<p class="muted">假设可打出一阶双饮和一阶祝福，不含减伤或特殊规则。单饮时按对手可能取到的最低度数列示。</p>
+</article>
+</section>
+<footer>实测仅展示汇总观察。牌面说明技能效果，引擎和推演说明估值方法与假设，待证表示尚未确认。关系方向不证明因果。</footer>
+</div>
+</main>
+<script src="astra-results/rule-graph.js"></script>
+<script src="network.js"></script>
+<script>
+(() => {
+  const data = window.PUKEY_GRAPH
+  if (!data) return
+  const $ = id => document.getElementById(id)
+  const el = (tag, text, cls) => {
+    const node = document.createElement(tag)
+    if (text !== undefined) node.textContent = text
+    if (cls) node.className = cls
+    return node
+  }
+  const compact=new URLSearchParams(location.search).get('compact')==='1'
+  document.documentElement.classList.toggle('compact',compact)
+  const graph=data.graph, nodes=new Map(data.nodes.map(n=>[n.id,n]))
+  const filters={direct:['实测','牌面'],engine:['引擎','推演'],open:['待证']}
+  for (const [n,word] of [[graph.sampleTurns,'样本回合'],[nodes.size,'节点'],[data.links.length,'关系']]) {
+    const box=el('span')
+    box.append(el('strong',n.toLocaleString('zh-CN')),word)
+    $('counts').append(box)
+  }
+  const groups=new Map()
+  for (const n of nodes.values()) {
+    if (!groups.has(n.group)) {
+      const box=el('optgroup')
+      box.label=n.group
+      $('focus').append(box)
+      groups.set(n.group,box)
+    }
+    groups.get(n.group).append(new Option(n.id,n.id))
+  }
+  const quick=['冷静','查验','错乱之钟','兴奋剂','重置一饮','换规则额度','储备牌估值']
+  for (const key of quick) {
+    const b=el('button',key)
+    b.type='button'
+    b.onclick=()=>select(key)
+    $('presets').append(b)
+  }
+  function metrics(r){
+    if(r.weight===null) return r.status==='待证'?'尚待验证':''
+    return r.unit==='比例'?Math.round(100*r.weight)+'%':r.weight+' '+r.unit
+  }
+  function go(key) {
+    $('evidence').value='all'
+    select(key)
+    $('network').scrollIntoView({block:'start'})
+  }
+  const network=window.PukeyNetwork($('map'),data,{compact,onSelect:key=>select(key)})
+  function select(key,keepWarning=false) {
+    if(!keepWarning)$('unmatched').hidden=true
+    const n=nodes.get(key)
+    $('focus').value=key
+    for(const b of $('presets').children) b.setAttribute('aria-pressed',b.textContent===key?'true':'false')
+    const filter=filters[$('evidence').value]
+    const edges=data.links.filter(r=>(r.source===key||r.target===key)&&(!filter||filter.includes(r.status)))
+    network.show(key, filter)
+    if(compact && parent!==window) parent.postMessage({type:'pukey-graph-node',node:key},location.origin)
+    $('panel').scrollTop=0
+    $('title').textContent=n.id+'的关系依据'
+    $('size').textContent=edges.length+' 条'
+    $('facts').replaceChildren()
+    const priority={实测:0,牌面:1,待证:2,推演:3,引擎:4}
+    edges.sort((a,b)=>priority[a.status]-priority[b.status])
+    for(const [i,r] of edges.entries()) {
+      const row=el('details',undefined,'fact')
+      row.open=i<2
+      const head=el('summary'), badge=el('span',r.status,'badge')
+      badge.dataset.state=r.status
+      head.append(badge,r.source+' → '+r.target)
+      row.append(head,el('p',r.relation+'。'+r.note))
+      const measure=metrics(r)
+      if(measure) row.append(el('div',measure,'detail-nums'))
+      const other=r.source===key?r.target:r.source
+      const jump=el('button','查看 '+other,'jump')
+      jump.onclick=()=>go(other)
+      row.append(jump)
+      $('facts').append(row)
+    }
+    $('summary').textContent=edges.length?edges[0].note:'当前筛选没有直接关系，请切换证据类型。'
+  }
+  function updateGrades(){
+    const p=Number($('drink').value), fog=$('fog').checked?20:0
+    $('val').textContent=p+' / 40'
+    const can=p>=nodes.get('冷静').base+fog
+    const effective=p-fog
+    const after=Math.max(0,p-(effective>=38?10:8))
+    const cost=effective>=26?1:effective>=14?2:3
+    $('next').textContent=can?'降至 '+after+' 度':'冷静后'
+    $('grades').replaceChildren()
+    for(const id of ['查验','冷静','错乱之钟','重置一饮']){
+      const need=nodes.get(id).base+fog
+      const effect=x=>x<need?'差 '+(need-x)+' 度':id==='错乱之钟'?(x-fog>=34?'90%':x-fog>=22?'70%':'50%'):'可用'
+      const tr=el('tr')
+      for(const v of [id,need+' 度',effect(p),can?effect(after):'—']) tr.append(el('td',v))
+      $('grades').append(tr)
+    }
+    $('impact').textContent=can?'使用冷静后上限减少 '+cost+' 度，余量从 '+(40-p)+' 度变为 '+(40-cost-after)+' 度。':'当前达不到冷静的使用门槛。'
+  }
+  function updatePlans(){
+    const high=$('lv').checked?10:5
+    $('plans').replaceChildren()
+    for(const values of [['单饮低杯',1,1,7],['双饮两低杯',2,high,6]]) {
+      const row=el('tr')
+      for(const v of values) row.append(el('td',v))
+      $('plans').append(row)
+    }
+    $('branch').textContent=high>=9?'祝福把高杯放大到 10 度。喝掉两杯低酒，剩余一杯足以让对手出局。':'喝掉两杯低酒可把 5 度杯留给对手，此时对手还差 4 度才出局。'
+  }
+  $('focus').onchange=e=>select(e.target.value)
+  $('evidence').onchange=()=>select($('focus').value)
+  $('drink').oninput=updateGrades
+  $('fog').onchange=updateGrades
+  $('lv').onchange=updatePlans
+  $('notice').hidden=true
+  $('app').hidden=false
+  const sets=[['手牌','card:'],['规则与组合','rule:'],['阶段','phase:'],['动作','action:'],['公开字段','field:']]
+  for(const [label,prefix] of sets){
+    const ids=Object.keys(graph.aliases).filter(key=>key.startsWith(prefix)).map(k=>k.slice(prefix.length))
+    const area=el('section'), list=el('div',undefined,'row')
+    const stat=el('span',label+' ')
+    stat.append(el('strong',ids.length))
+    $('scope').append(stat)
+    area.append(el('h3',label))
+    for(const id of ids){
+      const target=graph.aliases[prefix+id]||prefix+id
+      if(!nodes.has(target))continue
+      const b=el('button',prefix==='card:'||prefix==='rule:'?id+' · '+target:id)
+      b.onclick=()=>go(target)
+      list.append(b)
+    }
+    area.append(list)
+    $('coverageBody').append(area)
+  }
+  const gaps=el('section')
+  gaps.append(el('h3','仍缺证据'),el('p','规则 7 的重抽范围、规则 17 对同度杯的判定、不同减伤效果的叠加顺序尚待确认。'))
+  $('coverageBody').append(gaps)
+  const query=new URLSearchParams(location.search)
+  let requested=query.get('node')||''
+  for(const category of ['card','rule','phase','action','field']){
+    if(!requested&&query.has(category)) requested=category+':'+query.get(category).replaceAll(' ','+')
+  }
+  const initial=nodes.has(requested)?requested:graph.aliases[requested]
+  if(requested&&!nodes.has(initial)){
+    $('unmatched').hidden=false
+    $('unmatched').textContent='未找到该节点，显示默认入口。'
+  }
+  select(nodes.has(initial)?initial:'冷静',true)
+  updateGrades()
+  updatePlans()
+})()
+</script>
+</body>
+</html>

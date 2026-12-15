@@ -1,0 +1,6 @@
+{
+    "level": 3, "round": 4, "turn": 9, "lives": 1, "coins": 626, "gauge": 2,
+    "player": 21, "player_max": 26, "opponent": 73, "opponent_max": 78,
+    "drinks": [1, 5, 5], "cards": ["查验", "恶魔的祝福", "错乱之钟", "碎杯破局"],
+    "thresholds": {"碎杯破局": 25}, "phase":"play", "rules": [], "budget": 200
+}

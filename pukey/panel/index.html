@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>PUKEY · 决策图谱</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>
+      <svg viewBox="0 0 48 48" aria-hidden="true">
+        <path d="M16 8 23 2l7 6M8 16 2 23l15 15m21-22 6 7-15 15" fill="none" stroke="#efb77c"/>
+        <path fill="currentColor" d="M4 9h23l-3 4H13l10 10 11-11 3 3-12 12v9l8 4H13l8-4v-9L4 11z"/>
+        <path fill="#ffd390" d="M36 1q1 8 10 10-9 1-10 10-1-9-10-10Q35 10 36 1ZM23 42l3 3-3 3-3-3z"/>
+      </svg>
+      PUKEY <span>决策图谱</span>
+    </h1>
+    <span id="source">连接中</span>
+    <div class="tools">
+      <button id="model">模型与流程</button>
+      <button id="knowledge" aria-haspopup="dialog" aria-controls="knowledge-dialog"><i data-icon="network"></i>知识图谱</button>
+      <select id="replay" aria-label="对局回放" title="对局回放" disabled>
+        <option value="">对局回放</option>
+      </select>
+      <button id="edit" disabled><i data-icon="sliders"></i>修改试算</button>
+      <button id="read"><i data-icon="refresh"></i>读取游戏</button>
+      <label title="持续只读公开局面，变化时更新，不向游戏发送输入"><input id="live" type="checkbox">自动读取</label>
+    </div>
+  </header>
+  <section class="round">
+    <div id="turn"></div>
+    <ol id="phase" aria-label="当前阶段"></ol>
+    <div id="resources"></div>
+  </section>
+  <main>
+    <section class="canvas">
+      <div class="bar">
+        <h2><i data-icon="flow"></i>决策路径</h2>
+        <div id="legend"></div>
+        <button id="fit" title="展开图谱" aria-label="展开图谱"><i data-icon="expand"></i></button>
+      </div>
+      <div class="viewport">
+        <div class="vault" aria-hidden="true">
+          <svg viewBox="0 0 500 600" preserveAspectRatio="xMidYMid meet" fill="none" stroke="currentColor">
+            <defs>
+              <g id="rose-petal">
+                <path d="M0-26Q-49-66 0-147Q49-66 0-26ZM0-147V-179M0-101l-7-12 7-12 7 12z"/>
+                <path d="M0-158l-4-6 4-6 4 6Z" fill="currentColor"/>
+              </g>
+              <g id="quarter"><use href="#rose-petal"/><use href="#rose-petal" transform="rotate(30)"/><use href="#rose-petal" transform="rotate(60)"/></g>
+              <path id="arch" d="M-211 335V-18Q-211-165 0-263M-203 335V-18Q-203-165 0-255M-49-181l49-57 49 57"/>
+            </defs>
+            <g transform="translate(250 267)">
+              <use href="#arch"/><use href="#arch" transform="scale(-1 1)"/>
+              <circle r="180"/><circle r="185"/><circle r="152"/><circle r="25"/>
+              <use href="#quarter"/><use href="#quarter" transform="rotate(90)"/>
+              <use href="#quarter" transform="rotate(180)"/><use href="#quarter" transform="rotate(270)"/>
+              <path d="M-142 335V130l-36-34V-42M142 335V130l36-34V-42M-72 335V225l72-43 72 43V335M0 200v135"/>
+            </g>
+          </svg>
+        </div>
+        <div class="tree">
+          <div class="captions">
+            <h3><em>01</em>公开局面</h3>
+            <h3><em>02</em>候选行动 <span id="count"></span><small>策略分</small></h3>
+            <h3><em>03</em>推演分支</h3>
+          </div>
+          <div id="graph">
+            <svg id="edges" aria-hidden="true">
+              <defs>
+                <marker id="arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0 6 3 0 6Z" fill="var(--edge)"/></marker>
+                <marker id="lit" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0 6 3 0 6Z" fill="var(--rose)"/></marker>
+              </defs>
+              <g></g>
+            </svg>
+            <div id="inputs" class="lane"></div>
+            <button id="hub" title="查看评分依据"><i data-icon="logic"></i>评分</button>
+            <div id="options" class="lane"></div>
+            <div id="branches" class="lane"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+    <aside>
+      <div id="advice"></div>
+      <div id="outcomes"></div>
+      <nav aria-label="决策详情">
+        <button data-tab="hand">手牌限制</button>
+        <button data-tab="factors">评分依据</button>
+        <button data-tab="assumptions">模型假设</button>
+        <button data-tab="network" title="所选行动的知识图谱">关系图</button>
+      </nav>
+      <div id="details" tabindex="0"></div>
+    </aside>
+  </main>
+  <footer>
+    <h2><i data-icon="clock"></i>回放</h2>
+    <div class="pickers">
+      <select id="turn-select" aria-label="选择回合" title="选择回合，跳到该回合第一步" disabled></select>
+      <select id="step-select" aria-label="回合内步骤" title="选择同一回合的决策步骤" disabled></select>
+    </div>
+    <button id="prev" aria-label="上一帧" title="上一帧 ←" disabled><i data-icon="left"></i></button>
+    <output id="position">0 / 0</output>
+    <button id="next" aria-label="下一帧" title="下一帧 →" disabled><i data-icon="right"></i></button>
+    <input id="timeline" aria-label="回放记录" type="range" min="0" max="0" value="0" disabled>
+    <button id="follow" aria-pressed="true"><i data-icon="signal"></i>跟随最新</button>
+  </footer>
+  <div id="notice" role="alert" hidden></div>
+  <dialog>
+    <form>
+      <h2>修改局面试算<button type="button" id="close" aria-label="关闭"><i data-icon="close"></i></button></h2>
+      <p>试算会新增一条记录，不操作游戏。可输入多张同名卡。</p>
+      <div id="fields"></div>
+      <p id="invalid" role="alert"></p>
+      <button class="primary">加入回放并试算</button>
+    </form>
+  </dialog>
+  <dialog id="flow">
+    <h2>常规模式 · 决策流程<button id="dismiss" aria-label="关闭模型视图">关闭</button></h2>
+    <p id="flow-context"></p>
+    <svg id="machine" viewBox="0 0 820 235" role="img" aria-label="选酒、出牌、查验循环、选杯、结算与停止">
+      <defs><marker id="tip" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path fill="var(--muted)" d="M0 0L8 4L0 8Z"/></marker></defs>
+      <g stroke="var(--muted)" fill="none" marker-end="url(#tip)" stroke-width="1.5">
+        <path d="M140 100H178"/><path d="M306 100H354"/><path d="M478 100H518"/><path d="M642 100H681"/>
+        <path d="M230 79V30H415V78"/><path d="M375 79V56H265V78"/>
+        <path d="M580 123V194H78V123"/><path d="M242 123V152H548V123"/>
+      </g>
+      <g class="small-label">
+        <text x="320" y="21">出牌后指定杯位</text><text x="320" y="49">重读公开结果</text>
+        <text x="391" y="145">直接选杯或强制选杯</text><text x="320" y="216">继续对局 · 抽牌 / 弃牌 / 梵诡</text>
+      </g>
+      <g id="state-nodes"></g>
+    </svg>
+    <div id="breakdown"></div>
+    <p id="score-formula">继续对局的基础分为 45 ×（2 × 我方余量 − 梵的余量）÷（2 × 我方余量 + 梵的余量）。按整场权重混合基础分与 45 ×（2 × 续局胜率 − 1），再加 8 × 整场权重 × 下轮速胜概率。各分支独立计分。</p>
+    <p>未揭示的酒杯只参与排列枚举。每次查验、抛币或改动酒量后都按新信息重算。未确认焦点、缺少公开信息或已出局时停止输入。</p>
+  </dialog>
+  <dialog id="knowledge-dialog" aria-labelledby="knowledge-title">
+    <div class="knowledge-tools">
+      <h2 id="knowledge-title"><i data-icon="network"></i>知识图谱
+        <small id="knowledge-context"></small>
+        <button id="knowledge-close" aria-label="关闭知识图谱"><i data-icon="close"></i></button>
+      </h2>
+      <div id="knowledge-shortcuts" role="group" aria-label="从打开时的局面查找"></div>
+    </div>
+    <iframe id="knowledge-graph" title="离线知识图谱与关系证据" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+  </dialog>
+</body>
+</html>

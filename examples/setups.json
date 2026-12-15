@@ -1,0 +1,9 @@
+[
+  {"turn":1,"label":"12 度 · 进攻","phase":"play","player":12,"player_max":26,"opponent":50,"opponent_max":78,"lives":1,"drinks":[1,5,5],"cards":["查验","查验","错乱之钟","碎杯破局"]},
+  {"turn":1,"label":"查到 1 度，比较错乱和碎杯","phase":"play","player":12,"player_max":26,"opponent":50,"opponent_max":78,"lives":1,"drinks":[1,5,5],"known":[1,null,null],"cards":["查验","错乱之钟","碎杯破局"]},
+  {"turn":2,"label":"24 度 · 保命","phase":"play","player":24,"player_max":26,"opponent":50,"opponent_max":78,"lives":1,"drinks":[1,5,5],"cards":["查验","查验","错乱之钟","碎杯破局"]},
+  {"turn":2,"label":"查到 1 度，比较错乱和碎杯","phase":"play","player":24,"player_max":26,"opponent":50,"opponent_max":78,"lives":1,"drinks":[1,5,5],"known":[1,null,null],"cards":["查验","错乱之钟","碎杯破局"]},
+  {"turn":3,"label":"查验、翻倍与错乱之钟","phase":"play","player":12,"player_max":26,"opponent":68,"opponent_max":78,"lives":1,"drinks":[1,5,5],"cards":["查验","恶魔的祝福","错乱之钟"]},
+  {"turn":4,"label":"按查验结果进攻或避险","phase":"play","player":25,"player_max":26,"opponent":64,"opponent_max":78,"lives":1,"drinks":[-3,9,9],"cards":["查验","错乱之钟","碎杯破局"]},
+  {"turn":5,"label":"翻倍与双杯双饮","phase":"play","player":12,"player_max":26,"opponent":62,"opponent_max":78,"lives":1,"drinks":[1,5,9],"cards":["查验","查验","恶魔的祝福","双杯双饮","错乱之钟"]}
+]

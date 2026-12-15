@@ -1,0 +1,53 @@
+{
+  "schema": 2,
+  "slot": "attack",
+  "name": "强攻 · 末命加权示例",
+  "budget_limit": 500,
+  "strategy": {
+    "schema": 1,
+    "id": "attack-redraw-v4",
+    "params": {
+      "attack": true,
+      "hold_setup": true,
+      "chain_reserve": true,
+      "protect_combo": true,
+      "control": 0.35,
+      "match_weight": 0.55,
+      "low_probability": 0.5,
+      "carry_floor": 20,
+      "carry_weight": 20,
+      "rescue_calm": true
+    },
+    "evidence": {
+      "parent": "attack-chain-v3",
+      "scope": "安全、无上限代价且保底梵加五我至多加二，或我至少减五梵不减的路线优先于随机重置。仍保留重抽试算。",
+      "checks": "第 5–29 场 132 个含重置的出牌帧对照。原 18 次建议重置，4 次改保留布局，没有降低当轮取胜概率。"
+    }
+  },
+  "rules": [
+    {
+      "metric": "lives",
+      "at_most": 1,
+      "strategy": {
+        "schema": 1,
+        "id": "attack-redraw-v4-reserve-demo",
+        "params": {
+          "attack": true,
+          "hold_setup": true,
+          "chain_reserve": true,
+          "protect_combo": true,
+          "control": 0.35,
+          "match_weight": 0.55,
+          "low_probability": 0.5,
+          "carry_floor": 20,
+          "carry_weight": 25,
+          "rescue_calm": true
+        },
+        "evidence": {
+          "parent": "attack-redraw-v4",
+          "scope": "备用生命至多一根时，永久上限损失权重从 20 提至 25。仅用作分支语法样例，未实战验证。"
+        }
+      }
+    }
+  ]
+}
