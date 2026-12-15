@@ -1,4 +1,4 @@
-"""One UTF-8 request per desktop worker process. Only play can issue input."""
+"""One UTF-8 request per desktop worker. Only play and challenge can issue input."""
 
 import ctypes as c
 import hashlib
@@ -28,9 +28,9 @@ def _bind(module, **values):
         vars(module).update(original)
 
 
-def _image():
+def _image(*, allow_minimized=False):
     # Derive the Steam library from the actual game window, never a request path.
-    user, hwnd = desktop.game_window()
+    user, hwnd = desktop.game_window(allow_minimized=True) if allow_minimized else desktop.game_window()
     pid = w.DWORD()
     if not user.GetWindowThreadProcessId(w.HWND(hwnd), c.byref(pid)) or not pid.value:
         raise ValueError("无法确定游戏进程")
@@ -271,6 +271,11 @@ def main():
         if len(line) > MAX_REQUEST:
             raise ValueError("请求过大")
         data = json.loads(line.decode("utf-8-sig"), object_pairs_hook=strategy_pack._unique)
+        if sys.argv[1] == "watch" and isinstance(data, dict) and set(data) == {"card"}:
+            from tools.desk_watch import serve
+
+            serve(Path(sys.argv[2]).resolve(), _verify(data["card"])[0])
+            return
         if sys.argv[1] == "panel" and data == {}:
             from tools.desk_panel import serve
 

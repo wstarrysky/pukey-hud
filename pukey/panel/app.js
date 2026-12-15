@@ -1,6 +1,7 @@
 'use strict';
 
 const $ = selector => document.querySelector(selector);
+const desktopFeed = document.documentElement.hasAttribute('data-desktop-feed');
 const esc = value => String(value ?? '—').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const icons = {
   network: 'M10 5a3 3 0 1 0-6 0 3 3 0 1 0 6 0M22 11a3 3 0 1 0-6 0 3 3 0 1 0 6 0M10 19a3 3 0 1 0-6 0 3 3 0 1 0 6 0M7 8v8M10 6.5l6 3M10 17l6-4',
@@ -53,11 +54,12 @@ function render(node, html) {
 $('#legend').innerHTML = Object.entries(outcomes).map(([k, name]) =>
   `<span class="dot" style="--color:var(--${k})">${name}</span>`).join('');
 
-function stage({ source, state: s }) {
+function stage({ source, observer, state: s }) {
   const badge = $('#source');
-  if (badge.dataset.kind !== source) {
-    badge.textContent = sources[source] || '试算';
-    badge.dataset.kind = source;
+  const kind = observer ? 'observer' : source;
+  if (badge.dataset.kind !== kind) {
+    badge.textContent = observer ? '手动观察' : sources[source] || '试算';
+    badge.dataset.kind = kind;
   }
   const chapter = s.level === 5 ? '挑战模式' : [1, 2, 3, 4].includes(s.level) ? '主线 ' + s.level : '关卡待确认';
   render($('#turn'), `<em>TURN</em><b>${esc(s.turn)}</b><small>${chapter} · 第 ${esc(s.round)} 场</small>`);
@@ -192,7 +194,7 @@ function branches(o, decision) {
        <b style="color:var(--${key})">${pct(o[key])}</b></div></div>`).join('');
   }
   return `<div><h3>${esc(o?.title ?? decision.title)}</h3>
-    <p>${esc(o?.reason || '等待下一帧更新局面')}</p></div>`;
+    <p>${esc(o?.reason || frame().observation_message || '等待下一帧更新局面')}</p></div>`;
 }
 
 function retention(option) {
@@ -438,7 +440,8 @@ function show(index, follow = false) {
     ['slot','card','index','opponent_slot'].every(k => (o[k] ?? null) === (decision[k] ?? null)));
   $('#edit').disabled = !['offer', 'play', 'pick'].includes(state.phase) || state.drinks.length!==3;
   $('#edit').title = $('#edit').disabled ? '可在酒单、出牌或选杯阶段试算' : '根据当前帧修改局面';
-  render($('#advice'), `<div id="portrait"><h3>${icon('star')}引擎建议</h3><h2>${esc(decision.title)}</h2></div>
+  const heading = frame().observer ? '手动建议 · 不发送按键' : '引擎建议';
+  render($('#advice'), `<div id="portrait"><h3>${icon('star')}${heading}</h3><h2>${esc(decision.title)}</h2></div>
     <p>${esc(decision.reason || '')}</p>${frame().previous?`<small>原决策 · ${esc(frame().previous)}</small>`:''}`);
   $('#count').textContent = options.length;
   $('#options').classList.toggle('dense', options.length > 6);
@@ -483,6 +486,15 @@ const historySelect = $('#replay');
 const results = {win:'胜利', loss:'失利', draw:'平局', paused:'已暂停'};
 const archived = f => f?.battle_id && ['settlement','paused'].includes(f.stop);
 function displayFrame(f) {
+  if (f.observer) {
+    const state = {...f.state, drinks:f.state.drinks ?? [], hand:f.state.hand ?? [], rules:f.state.rules ?? []};
+    const waiting = state.phase === 'wait';
+    const decision = f.decision ?? {
+      title: waiting ? '等待局面更新' : '暂无操作建议',
+      reason: f.observation_message || f.assumptions?.[0] || '等待可核对的公开局面。'
+    };
+    return {...f, state, decision, options: f.options ?? []};
+  }
   if (f.stop === 'paused') {
     const reason = f.pause_reason || (f.decision?.action === 'pause' && '当前推演　' + f.decision.reason);
     return {...f, label:'暂停位置', decision:{title:'已暂停 · 第 ' + f.state.turn + ' 回合',
@@ -511,6 +523,8 @@ async function updateHistory() {
 
 async function openBattle(battle, follow, position = null) {
   const version = ++viewVersion;
+  following = follow;
+  timeline();
   try {
     const {id, timeline} = await request('replay', {battle, collect:true});
     if (version !== viewVersion) return;
@@ -540,12 +554,12 @@ function openFeed(index) {
   show(index, true);
 }
 $('#follow').onclick = () => {
-  if (following) return show(current);
-  const last = feed.at(-1);
+  const index = latestIndex(), last = feed[index];
+  if (following && !(last?.observer && (frames !== feed || current !== index))) return show(current);
   if (latestBattle && (!last || archived(last) || last.source === 'demo')) {
     return openBattle(latestBattle, true);
   }
-  openFeed(feed.length - 1);
+  openFeed(index);
 };
 $('#step-select').onchange = e => show(Number(e.target.value));
 document.addEventListener('keydown', e => {
@@ -572,7 +586,19 @@ function notice(message) {
 
 let pending, events, reading = false;
 const live = $('#live');
+const readButton = $('#read');
+if (desktopFeed) {
+  live.checked = false;
+  live.closest('label').remove();
+  readButton.remove();
+}
 const lastId = () => feed.at(-1)?.id ?? 0;
+function latestIndex() {
+  if (desktopFeed) {
+    for (let i = feed.length - 1; i >= 0; --i) if (feed[i].source === 'live') return i;
+  }
+  return feed.length - 1;
+}
 
 async function receive(rows, initial = false) {
   // POST responses, reconnects and fallback polls may overlap the push stream.
@@ -594,9 +620,9 @@ async function receive(rows, initial = false) {
         return openBattle(battle.id, false, position);
       }
     }
-    const newest = feed.at(-1);
-    if (following && newest?.source === 'live' && newest.battle_id && !newest.stop &&
-        newest.battle_id !== latestBattle) return openFeed(feed.length - 1);
+    const index = latestIndex(), newest = feed[index];
+    if (following && (newest?.observer || (newest?.source === 'live' && newest.battle_id && !newest.stop &&
+        newest.battle_id !== latestBattle))) return openFeed(index);
     if (following && latestBattle) return openBattle(latestBattle, true);
   }
   if (following) return openFeed(feed.length - 1);
@@ -619,7 +645,7 @@ function poll() {
 
 function subscribe() {
   events?.close();
-  $('#read').disabled = reading || live.checked;
+  readButton.disabled = reading || live.checked;
   if (!window.EventSource) return;
   const source = new EventSource(`/api/events?after=${lastId()}${live.checked ? '&live=1' : ''}`);
   events = source;
@@ -658,9 +684,9 @@ async function refresh(result) {
 }
 
 async function read() {
-  if (reading || $('dialog[open]')) return;
+  if (desktopFeed || reading || $('dialog[open]')) return;
   reading = true;
-  $('#read').disabled = true;
+  readButton.disabled = true;
   try {
     const { frame: result } = await request('live', {});
     await refresh(result);
@@ -670,10 +696,10 @@ async function read() {
     notice(error.message);
   } finally {
     reading = false;
-    $('#read').disabled = live.checked;
+    readButton.disabled = live.checked;
   }
 }
-$('#read').onclick = read;
+readButton.onclick = read;
 live.onchange = () => {
   if (live.checked) {
     following = true;
@@ -833,7 +859,7 @@ function openKnowledge(node, fromMap = false) {
   const entries = knowledgeChoices(snapshot, snapshot?.options?.[selected]);
   if (fromMap && node && !entries.has(node)) entries.set(node, '关联');
   $('#knowledge-context').textContent = [
-    snapshot?.source === 'live' ? '实机快照' : sources[snapshot?.source],
+    snapshot?.observer ? '手动观察' : snapshot?.source === 'live' ? '实机快照' : sources[snapshot?.source],
     s?.turn && '第 ' + s.turn + ' 回合', stages[s?.phase]
   ].filter(Boolean).join(' · ');
   $('#knowledge-shortcuts').replaceChildren(...Array.from(entries, ([id, kind]) => {

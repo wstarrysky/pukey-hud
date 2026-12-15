@@ -1079,15 +1079,37 @@ def drive(game, folder, request, hud=None, *, before=None, battle_id=None):
 
         objective(goal, before)
     turn = before["turn"]
+    partial_turn = (turn if not deck and "takeover_previous" in request
+                    and before["phases"] in (["SelectTrickCard"], ["SelectGlassPlayer"]) else None)
+    untracked_pick = partial_turn is not None and request.get("takeover_untracked_pick", False)
     if follow and before["phases"] != ["PlayDrinkToBoard"] and len(overrides) > 1:
         from .strategy_pack import active_policy
 
         version, params = active_policy()
         strategy_id = version if params == overrides else "custom"
     pending = forced = event = None
+    if request.get("takeover_target") is not None:
+        pending = request["takeover_target"]
+        if ("takeover_previous" not in request or before != request.get("expected_checkpoint")
+                or pending.get("card") not in TARGETS or not _target(before, pending)):
+            raise ValueError("当前目标与已出牌不一致")
     first_cup = None
-    transformed = []
-    prior_flip = False
+    if "takeover_second" in request:
+        first_cup = request["takeover_second"]
+        if (request.get("forced") != PAIR or "takeover_previous" not in request
+                or before != request.get("expected_checkpoint") or first_cup.get("action") != "pick"
+                or first_cup.get("pair_step") or len(first_cup.get("slots", [])) != 2
+                or first_cup["slots"][0] != first_cup.get("slot")
+                or len(set(first_cup["slots"])) != 2):
+            raise ValueError("无法核实双饮第一杯与原定第二杯")
+    transformed = list(request.get("takeover_transformed", []))
+    if transformed and ("takeover_previous" not in request or before != request.get("expected_checkpoint")
+                        or len(before["cups"]) != 3 or len(set(transformed)) != len(transformed)
+                        or any(type(i) is not int or i not in range(3)
+                               or not before["cups"][i]["known"]
+                               or before["cups"][i]["alcohol"] not in (-3, 9) for i in transformed)):
+        raise ValueError("改变酒单的杯位与当前公开状态不符")
+    prior_flip = bool(transformed)
     if "resume_target" in request or "resume_pair" in request:
         pending, first_cup, forced, transformed = _resume_selection(
             folder, request, before, deck, budget
@@ -1095,7 +1117,9 @@ def drive(game, folder, request, hud=None, *, before=None, battle_id=None):
         prior_flip = bool(transformed)
     if request.get("forced") is not None:
         if (
-            request["forced"] not in ("错乱之钟", "呕吐之吻")
+            (request["forced"] not in ("错乱之钟", "呕吐之吻")
+             and not (request["forced"] == PAIR and "takeover_previous" in request
+                      and before == request.get("expected_checkpoint") and len(deck) == 3))
             or before["phases"] != ["SelectGlassPlayer"]
             or request.get("turn") != turn
             or before.get("targeting")
@@ -1106,7 +1130,7 @@ def drive(game, folder, request, hud=None, *, before=None, battle_id=None):
             prior_flip = bool(request.get("prior_flip"))
     paid = (
         _resume_rules(folder, request, before, budget, getattr(game, "pid", None))
-        if "resume_rules" in request else False
+        if "resume_rules" in request else bool(request.get("takeover_paid"))
     )
     probes = 0
     reset_used = bool(request.get("reset_used", False))
@@ -1127,6 +1151,10 @@ def drive(game, folder, request, hud=None, *, before=None, battle_id=None):
 
     def decision_view(snapshot):
         view = _view(snapshot, transformed, forced)
+        if snapshot["turn"] == partial_turn and not deck:
+            view["partial_table"] = True
+            if untracked_pick:
+                view["takeover_untracked_pick"] = True
         view.update(calm_rank=request.get("calm_rank", 1), blessing_rank=request.get("blessing_rank", 1),
                     bell_rank=request.get("bell_rank", 0), reset_used=reset_used,
                     stimulant_used=stimulant_used)
@@ -1170,6 +1198,9 @@ def drive(game, folder, request, hud=None, *, before=None, battle_id=None):
             deck = []
         if len(s["deck"]) == 3:
             deck = s["deck"]
+        elif (turn == partial_turn and not untracked_pick and not deck and len(s["cups"]) == 3
+              and all(c["known"] and type(c["alcohol"]) is int for c in s["cups"])):
+            deck = sorted(c["alcohol"] for c in s["cups"])
         # Load only at a fresh offer, never between actions of the same play.
         # A resumed mid-turn plan can pin its previous params via the request.
         if follow and strategy_turn != turn and s["phases"] == ["PlayDrinkToBoard"]:
@@ -1349,6 +1380,8 @@ def drive(game, folder, request, hud=None, *, before=None, battle_id=None):
                 # middle cup can precede input readiness after moving right.
                 deadline = max(deadline, decided + 0.25)
         verify_pick = (request.get("verify_target_focus") and key == "ok"
+                       and not (untracked_pick and turn == partial_turn)
+                       and not (first_cup and request.get("takeover_second") == first_cup)
                        and d.get("action") == "pick" and s["phases"] == ["SelectGlassPlayer"]
                        and ("slots" not in d or d.get("pair_step") == 2))
         if verify_pick:
@@ -1422,6 +1455,8 @@ def drive(game, folder, request, hud=None, *, before=None, battle_id=None):
             "policy": policy,
             "transformed": view.get("transformed", []),
             "forced": view.get("forced"),
+            **({"partial_table": True} if view.get("partial_table") else {}),
+            **({"takeover_untracked_pick": True} if view.get("takeover_untracked_pick") else {}),
             "decision": d,
             "key": key,
             "probe": probe or pair_probe,
@@ -1605,9 +1640,17 @@ def run(request):
                 raise ValueError("关卡已经变化，请重新检测")
         if "expected_round" in request and (
             request["expected_round"] != before["round"]
-            or before["turn"] != 1 or before["phases"] != ["PlayDrinkToBoard"]
+            or ("takeover_previous" not in request and (
+                before["turn"] != 1 or before["phases"] != ["PlayDrinkToBoard"]))
         ):
             raise ValueError("新场次与首回合酒单不匹配")
+        if "takeover_previous" in request:
+            prior = request["takeover_previous"]
+            if (not request.get("resume_safe_pick") or before["level"] != 5
+                    or request.get("expected_checkpoint") != before
+                    or (prior is not None and (not isinstance(prior, str) or not prior.isalnum()
+                                              or prior != name[:-1] + chr(ord(name[-1])-1)))):
+                raise ValueError("接管记录无效")
         folder.mkdir(exist_ok=False, parents=True)
         action = request.get("action", "look")
         if action in ("auto", "drive"):
@@ -1615,7 +1658,12 @@ def run(request):
             from .cursor import background_cursor
             from .feed import emit, publisher
 
-            battle_id = archive.session_id(folder, before)
+            if "takeover_previous" in request:
+                battle_id = archive.link_takeover(
+                    folder, dict(before, pid=game.pid), folder.parent / prior if prior else None,
+                    partial=request.get("takeover_partial", True))
+            else:
+                battle_id = archive.session_id(folder, before)
             if action == "auto":
                 request["limit"] = 1
             with publisher(), background_cursor(

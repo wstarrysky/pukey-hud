@@ -6,6 +6,7 @@ mod panel;
 mod runner;
 mod tavern;
 mod ui;
+mod watch;
 use serde_json::json;
 use std::{
     fs,

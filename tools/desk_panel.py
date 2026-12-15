@@ -20,8 +20,10 @@ class ChallengeLibrary:
 
     def _catalog(self):
         rows = {}
-        for path in sorted(self.series.glob("l5-*/reports/loop.jsonl")):
-            if not path.resolve().is_relative_to(self.series.resolve()):
+        roots = [self.series, *sorted(self.series.parent.glob("joined-*"))]
+        for path in sorted(p for root in roots if root.is_dir() and not root.is_symlink()
+                           for p in root.glob("l5-*/reports/loop.jsonl")):
+            if not path.resolve().is_relative_to(path.parents[2].resolve()):
                 continue
             for line in path.read_bytes().splitlines():
                 try:
@@ -35,9 +37,10 @@ class ChallengeLibrary:
                         or type(n) is not int or n not in range(1, 100)
                         or entry.get("level") != 5 or entry.get("outcome") not in ("win", "draw", "loss")):
                     continue
-                replay = path.parents[1] / "examples" / f"fair-battle-{n}.jsonl"
-                if replay.is_file() and replay.resolve().is_relative_to(self.series.resolve()):
-                    rows[uid] = ({"id": uid, "level": 5, "round": n, "outcome": entry["outcome"]}, replay)
+                replay = path.parents[1] / ("partial" if entry.get("incomplete") else "examples") / f"fair-battle-{n}.jsonl"
+                if replay.is_file() and replay.resolve().is_relative_to(path.parents[2].resolve()):
+                    rows[uid] = ({"id": uid, "level": 5, "round": n, "outcome": entry["outcome"],
+                                  "incomplete": bool(entry.get("incomplete"))}, replay)
         # The settlement feed can reach the panel before export_battle finishes.
         for row in reversed(archive.battles()):
             if row.get("level") == 5:
@@ -47,7 +50,7 @@ class ChallengeLibrary:
 
     def battles(self):
         rows = [row for row, _ in reversed(self._catalog().values())]
-        return [{**row, "label": f"挑战第 {row['round']} 场"}
+        return [{**row, "label": f"挑战第 {row['round']} 场" + (" · 含人工空窗" if row.get("incomplete") else "")}
                 for row in sorted(rows, key=lambda r: r["round"], reverse=True)]
 
     def resolve(self, uid):
@@ -63,7 +66,7 @@ def open_panel(root: Path):
     with (_bind(archive, ROOT=local / "battles"),
           _bind(feed, PATH=local / "panel.sqlite"),
           _bind(strategy_pack, DB=local / "strategy.sqlite"),
-          panel_server.PanelServer(0, library=ChallengeLibrary(root)) as server):
+          panel_server.PanelServer(0, library=ChallengeLibrary(root), external_live=True) as server):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

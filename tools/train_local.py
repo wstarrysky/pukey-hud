@@ -15,6 +15,8 @@ def collect(folder):
         if not rows or rows[-1].get("stop") != "settlement":
             raise ValueError("请排除未结算回放、时序和操作日志")
         for row in rows:
+            if row.get("incomplete") or "gaps" in row:
+                raise ValueError("含人工空窗的回放不能用于训练或验证")
             before = row.get("before", {})
             if before.get("mode") != "fair" or "cheat" in row or "cheat" in before:
                 raise ValueError("仅接受公开模式回放")

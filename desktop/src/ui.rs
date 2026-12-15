@@ -3,6 +3,7 @@ use crate::{
     cards::{Card, Slot, NAMES},
     runner::{self, Goal, Plan, Update},
     tavern::{self, *},
+    watch::{View as Observation, Watch},
     Res,
 };
 use eframe::egui::{self as eg, *};
@@ -27,7 +28,14 @@ fn panel() -> Frame {
 }
 fn button(ui: &mut Ui, name: &str, active: bool, w: f32) -> bool {
     let (fill, text) = if active {
-        (if name == "停止对战" { PEACH } else { HOT }, INK)
+        (
+            if matches!(name, "停止对战" | "停止等待") {
+                PEACH
+            } else {
+                HOT
+            },
+            INK,
+        )
     } else {
         (SOFT, TEXT)
     };
@@ -61,10 +69,51 @@ fn button(ui: &mut Ui, name: &str, active: bool, w: f32) -> bool {
     }
     response.clicked()
 }
+fn below_header(ui: &mut Ui, reason: Option<&str>) -> Option<Rect> {
+    // Keep the content below the 78-point glass header, including on narrow windows.
+    ui.add_space(24.);
+    let reason = reason?;
+    Some(
+        panel()
+            .inner_margin(Margin::symmetric(13, 9))
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.label(label("等待实时局面", 15., TEAL).strong());
+                    ui.add(Label::new(label(reason, 15., TEXT)).wrap());
+                });
+            })
+            .response
+            .rect,
+    )
+}
+
 fn open(dir: &Path) {
     if dir.is_dir() {
         let _ = Command::new("explorer.exe").arg(dir).spawn();
     }
+}
+fn observe_manually(preview: bool, driving: bool, closing: bool) -> bool {
+    !preview && !driving && !closing
+}
+
+fn advice_strip(ui: &mut Ui, view: Observation) {
+    ui.horizontal(|ui| {
+        ui.label(label("实时建议 · 手动操作", 15., TEAL).strong())
+            .on_hover_text("内置强进攻 · 仅观察公开局面，不发送操作");
+        match view {
+            Observation::Idle(reason) => {
+                ui.add(Label::new(label(reason.as_ref(), 15., NOTE)).truncate());
+            }
+            Observation::Live(a) => {
+                if let (Some(n), Some(t)) = (a.hud["round"].as_u64(), a.hud["turn"].as_u64()) {
+                    ui.label(label(format!("第 {n} 场 · 第 {t} 回合"), 14., PEACH));
+                }
+                let action = a.hud["message"].as_str().unwrap_or_default();
+                ui.add(Label::new(label(action, 16., TEXT).strong()).truncate())
+                    .on_hover_text(a.frame["decision"]["reason"].as_str().unwrap_or(action));
+            }
+        }
+    });
 }
 fn read(p: impl AsRef<Path>) -> Value {
     fs::read(p)
@@ -126,6 +175,7 @@ struct Desk {
     confirm: bool,
     history: bool,
     rx: Option<Receiver<Update>>,
+    cancel_wait: Option<mpsc::Sender<()>>,
     batch: Option<PathBuf>,
     closing: bool,
     stop: bool,
@@ -134,6 +184,7 @@ struct Desk {
     challenge: Option<runner::Challenge>,
     challenge_dir: Option<PathBuf>,
     hud: Option<crate::hud::ChallengeHud>,
+    observer: Option<Watch>,
     hud_enabled: bool,
     panel: crate::panel::Controller,
     native: bool,
@@ -250,6 +301,7 @@ impl Desk {
             confirm: false,
             history: false,
             rx: None,
+            cancel_wait: None,
             batch: None,
             closing: false,
             stop: false,
@@ -259,6 +311,7 @@ impl Desk {
             challenge,
             challenge_dir: None,
             hud: None,
+            observer: None,
             hud_enabled: prefs["hud_enabled"].as_bool().unwrap_or(true),
             panel: crate::panel::Controller::new(false),
             native: open_panel,
@@ -340,6 +393,8 @@ impl Desk {
             initial: self.probe.clone(),
             goal: self.goal,
         };
+        self.observer = None;
+        self.graph = Default::default();
         self.batch = Some(root);
         self.stop = false;
         let (tx, rx) = mpsc::channel();
@@ -368,16 +423,24 @@ impl Desk {
             return Err("请等待当前任务结束".into());
         }
         let root = runner::Challenge::directory(&self.root)?;
+        let was_stopped = runner::Challenge::empty_stop(&root)?;
         self.history = false;
         self.confirm = false;
         self.challenge_dir = Some(root.clone());
         self.probe = Value::Null;
-        let was_stopped = runner::Challenge::empty_stop(&root)?;
+        let (cancel, cancelled) = mpsc::channel();
+        self.cancel_wait = Some(cancel);
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         self.message("正在核对游戏进程、挑战进度及接续位置…", false);
         std::thread::spawn(move || {
-            let update = match runner::Challenge::resume_probe(&root, runner::invoke) {
+            let update = match runner::Challenge::wait_for_resume(
+                &root,
+                was_stopped,
+                &tx,
+                &cancelled,
+                runner::invoke,
+            ) {
                 Ok(request) => Update::Resume(request, was_stopped),
                 Err(e) => Update::Failure(format!("不能恢复驾驶。{e}")),
             };
@@ -389,6 +452,7 @@ impl Desk {
         let root = runner::Challenge::directory(&self.root)?;
         self.history = false;
         self.native = true;
+        self.observer = None;
         self.graph.begin();
         self.batch = Some(root.clone());
         self.challenge_dir = Some(root.clone());
@@ -516,7 +580,7 @@ impl Desk {
             .show(ctx, |ui| {
                 ui.set_width(396.);
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.hud_enabled, "挑战时显示悬浮 HUD");
+                    ui.checkbox(&mut self.hud_enabled, "手动与挑战悬浮 HUD");
                     ui.separator();
                     ui.checkbox(&mut self.motion, "界面动效");
                 });
@@ -568,22 +632,13 @@ impl Desk {
         }
     }
     fn decision_view(&mut self, ui: &mut Ui) {
-        let busy = self.rx.is_some();
         let running = self.hud.is_some() && !self.stop && !self.closing;
         let root = self.root.join("runs/fair99");
         ui.horizontal(|ui| {
             ui.label(label("关键决策路径", 20., TEXT).strong());
-            if self.hud.is_some() {
+            if self.hud.is_some() || self.observer.is_some() {
                 if ui.checkbox(&mut self.hud_enabled, "悬浮 HUD").changed() {
                     self.persist_look();
-                }
-            }
-            if self.batch.is_some() && button(ui, "停止对战", true, 110.) {
-                self.stop();
-            }
-            if !busy && button(ui, "恢复驾驶", true, 110.) {
-                if let Err(e) = self.resume_challenge() {
-                    self.message(e.to_string(), true);
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -602,12 +657,51 @@ impl Desk {
                 }
             });
         });
-        if self.error || self.stop || (self.challenge_dir.is_some() && !running) {
+        if self.cancel_wait.is_none()
+            && (self.error || self.stop || (self.challenge_dir.is_some() && !running))
+        {
             ui.label(label(
                 &self.status,
                 14.,
                 if self.error { PEACH } else { NOTE },
             ));
+        }
+        let idle = if let Some(observer) = &self.observer {
+            match observer.shared.view() {
+                Observation::Live(a) => {
+                    self.graph.observe(&a);
+                    None
+                }
+                Observation::Idle(reason) => Some(reason),
+            }
+        } else if self.preview.is_none() && !running {
+            Some("等待对战任务结束".into())
+        } else {
+            None
+        };
+        if let Some(reason) = idle {
+            self.graph = Default::default();
+            let area = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 153.));
+            banner(ui, area, &self.art, self.motion);
+            Frame::new().inner_margin(20).show(ui, |ui| {
+                ui.set_min_height(113.);
+                ui.set_width(area.width() * 0.57);
+                ui.label(
+                    label(
+                        if self.batch.is_some() {
+                            "实时建议暂挂"
+                        } else {
+                            "实时建议 · 手动操作"
+                        },
+                        18.,
+                        TEAL,
+                    )
+                    .strong(),
+                );
+                ui.label(label(reason.as_ref(), 19., TEXT));
+                ui.label(label("识别到可操作局面后自动显示建议。", 15., NOTE));
+            });
+            return;
         }
         self.graph.hero(ui, &root, &self.art, self.motion, running);
         self.graph.show(ui, &root, running && !self.stop);
@@ -647,7 +741,9 @@ impl Desk {
                     ui.label(label(action, 17., TEXT));
                 }
             }
-            if !busy || self.stop || !progress["message"].is_string() {
+            if self.cancel_wait.is_none()
+                && (!busy || self.stop || !progress["message"].is_string())
+            {
                 ui.label(label(
                     &self.status,
                     16.,
@@ -656,17 +752,9 @@ impl Desk {
             }
             ui.add_space(12.);
             ui.horizontal(|ui| {
-                if self.batch.is_some() {
+                if self.batch.is_some() || self.observer.is_some() {
                     if ui.checkbox(&mut self.hud_enabled, "悬浮 HUD").changed() {
                         self.persist_look();
-                    }
-                }
-                if self.batch.is_some() && button(ui, "停止对战", true, 135.) {
-                    self.stop();
-                }
-                if !busy && button(ui, "恢复驾驶", true, 135.) {
-                    if let Err(e) = self.resume_challenge() {
-                        self.message(e.to_string(), true);
                     }
                 }
                 if button(ui, "打开挑战记录", false, 148.) {
@@ -679,6 +767,14 @@ impl Desk {
         });
     }
     fn stop(&mut self) {
+        if let Some(cancel) = self.cancel_wait.take() {
+            // Discard even a ready result queued before this click. A future
+            // request owns a new channel and cannot receive stale updates.
+            self.rx = None;
+            let _ = cancel.send(());
+            self.message("已停止等待，未接管游戏。", false);
+            return;
+        }
         if let Some(root) = &self.batch {
             if let Err(e) = fs::File::create_new(root.join("STOP")) {
                 if e.kind() != std::io::ErrorKind::AlreadyExists {
@@ -696,6 +792,10 @@ impl Desk {
         }
         ctx.request_repaint_after(Duration::from_millis(120));
         if ctx.input(|i| i.viewport().close_requested()) {
+            if self.cancel_wait.is_some() {
+                self.stop();
+                return;
+            }
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.closing = true;
             self.stop()
@@ -704,9 +804,12 @@ impl Desk {
             match self.rx.as_ref().unwrap().try_recv() {
                 Ok(Update::Info(s)) => self.message(s, false),
                 Ok(Update::Resume(request, was_stopped)) => {
-                    if !self.closing {
+                    if self.cancel_wait.take().is_some() && !self.closing && !self.stop {
                         let start = runner::Challenge::directory(&self.root)
                             .and_then(|root| {
+                                if runner::Challenge::empty_stop(&root)? != was_stopped {
+                                    return Err("停止标记已变化，未接管".into());
+                                }
                                 runner::Challenge::resume_after_probe(&root, was_stopped)
                             })
                             .and_then(|()| self.begin_challenge(request));
@@ -733,6 +836,7 @@ impl Desk {
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.rx = None;
+                    self.cancel_wait = None;
                     self.records = count(&self.root);
                     if self.batch.is_some() {
                         self.probe = Value::Null;
@@ -1002,9 +1106,6 @@ impl Desk {
         let running = busy && self.batch.is_some();
         ui.horizontal(|ui| {
             if running {
-                if button(ui, "停止对战", false, 135.) {
-                    self.stop()
-                }
                 if let Some(dir) = &self.batch {
                     let p = read(dir.join("progress.json"));
                     if let Some(t) = p["turn"].as_u64() {
@@ -1105,9 +1206,6 @@ impl Desk {
             PEACH,
         );
         ui.horizontal(|ui| {
-            if self.batch.is_some() && button(ui, "停止对战", false, 110.) {
-                self.stop()
-            }
             if button(ui, "打开记录目录", false, 148.) {
                 open(&self.root.join("runs"))
             }
@@ -1185,8 +1283,22 @@ impl eframe::App for Desk {
                 }
             }
         }
-        self.tick(ctx);
+        // Let the waiting user's Stop click win over a simultaneous ready reply.
+        if self.cancel_wait.is_none() {
+            self.tick(ctx);
+        }
         self.panel.tick(ctx, &self.root, self.closing);
+        if observe_manually(
+            self.preview.is_some(),
+            self.batch.is_some(),
+            self.closing || ctx.input(|i| i.viewport().close_requested()),
+        ) {
+            self.observer
+                .get_or_insert_with(|| Watch::start(&self.root, ctx));
+            ctx.request_repaint_after(Duration::from_millis(450));
+        } else {
+            self.observer = None;
+        }
         CentralPanel::default()
             .frame(
                 Frame::new()
@@ -1199,8 +1311,7 @@ impl eframe::App for Desk {
                 ui.horizontal(|ui| {
                     crest(ui);
                     ui.label(label("PUKEY", 25., TEXT).strong().monospace());
-                    if !compact || self.native || self.challenge_dir.is_some() || self.rx.is_some()
-                    {
+                    if !compact {
                         ui.label(label("对战助手", 18., PEACH));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1225,21 +1336,42 @@ impl eframe::App for Desk {
                             self.native = true;
                             self.history = false;
                         }
-                        if !self.native
-                            && self.challenge_dir.is_none()
-                            && self.rx.is_none()
-                            && button(ui, "恢复挑战驾驶", true, 142.)
-                        {
-                            if let Err(e) = self.resume_challenge() {
-                                self.message(e.to_string(), true);
+                        if self.cancel_wait.is_some() {
+                            if button(ui, "停止等待", true, 110.) {
+                                self.stop();
+                            }
+                        } else if self.batch.is_some() {
+                            if button(ui, "停止对战", true, 110.) {
+                                self.stop();
+                            }
+                        } else {
+                            let text = if self.native || self.challenge_dir.is_some() {
+                                "恢复驾驶"
+                            } else {
+                                "恢复挑战驾驶"
+                            };
+                            if ui
+                                .add_enabled_ui(self.rx.is_none() && !self.closing, |ui| {
+                                    button(ui, text, true, 142.)
+                                })
+                                .inner
+                            {
+                                if let Err(e) = self.resume_challenge() {
+                                    self.message(e.to_string(), true);
+                                }
                             }
                         }
                     });
                 });
+                below_header(ui, self.cancel_wait.as_ref().map(|_| self.status.as_str()));
+                if !self.native {
+                    if let Some(observer) = &self.observer {
+                        advice_strip(ui, observer.shared.view());
+                    }
+                }
                 if let Some(error) = self.panel.error() {
                     ui.label(label(error, 14., PEACH));
                 }
-                ui.add_space(24.);
                 ScrollArea::vertical().show(ui, |ui| {
                     if self.native {
                         self.decision_view(ui);
@@ -1270,6 +1402,13 @@ impl eframe::App for Desk {
                     }
                 });
             });
+        if self.cancel_wait.is_some() {
+            if ctx.input(|i| i.viewport().close_requested() || !i.pointer.any_down()) {
+                self.tick(ctx);
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(120));
+            }
+        }
         self.appearance_window(ctx);
         self.about_window(ctx);
         if self.hud_enabled {
@@ -1277,6 +1416,8 @@ impl eframe::App for Desk {
                 hud.set_opacity(self.opacity);
                 hud.set_motion(self.motion);
                 hud.show(ctx, self.stop || self.closing);
+            } else if let Some(observer) = &self.observer {
+                crate::hud::show_manual(ctx, &observer.shared, self.opacity, self.motion);
             }
         }
         if self.confirm {
@@ -1377,4 +1518,64 @@ pub fn launch(
         }),
     )
     .map_err(|e| e.to_string().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn observer_only_runs_outside_preview_driving_and_shutdown() {
+        for preview in [true, false] {
+            for driving in [true, false] {
+                for closing in [true, false] {
+                    assert_eq!(
+                        observe_manually(preview, driving, closing),
+                        (preview, driving, closing) == (false, false, false)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn console_displays_manual_advice_without_a_command() {
+        let ctx = Context::default();
+        let event = Observation::Live(std::sync::Arc::new(crate::watch::Advice {
+            pid: 7,
+            frame: json!({"decision":{"title":"manual"}}),
+            hud: json!({"message":"manual","turn":4,"round":9}),
+        }));
+        let out = ctx.run(RawInput::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| advice_strip(ui, event.clone()));
+        });
+        assert!(out
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape,Shape::Text(t) if t.galley.text()=="manual")));
+        assert!(out.platform_output.commands.is_empty());
+    }
+
+    #[test]
+    fn live_wait_reason_is_below_header_even_when_wrapped() {
+        for width in [910., 1030.] {
+            let ctx = Context::default();
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 630.))),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default()
+                    .frame(Frame::new().inner_margin(Margin::symmetric(24, 16)))
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| crest(ui));
+                        let reason = "等待报价及游戏焦点稳定。".repeat(18);
+                        let area = below_header(ui, Some(&reason)).unwrap();
+                        assert!(area.top() >= 86.);
+                        assert!(area.right() <= width - 23.);
+                        assert!(area.bottom() <= ui.cursor().top());
+                    });
+            });
+        }
+    }
 }

@@ -23,6 +23,32 @@ def batch(level, attempt):
     return ROOT / f"l{level}-{attempt:02d}"
 
 
+def prepare_resume(root, pid, n, snapshot, *, explicit=True):
+    """Compute a fresh request, without creating any files or operating the game."""
+    from tools import takeover
+
+    reports = root / "reports"
+    battles = root / ".artifacts/battle"
+    previous = max(battles.glob(f"real{n}[a-z]"), default=None)
+    streak.check(previous and (previous / "event.json").is_file(), "本场无完整断点")
+    request = json.loads((reports / f"real{n}a.json").read_bytes())
+    request["resume_safe_pick"] = explicit
+    status = json.loads((previous / "event.json").read_bytes())["decision"]
+    with _bind(streak, BATTLES=battles):
+        if explicit:
+            takeover.stable(snapshot)
+            if status["stop"] == "stopped" and snapshot["phases"] in (["SelectTrickCard"], ["SelectGlassPlayer"]):
+                return request, status, takeover.replan(previous, request, status, snapshot, pid)
+        try:
+            continuation = streak.require_recovery(
+                n, pid, request, previous.name, status, snapshot, manual=True)
+        except ValueError:
+            if not explicit:
+                raise
+            continuation = takeover.replan(previous, request, status, snapshot, pid)
+    return request, status, continuation
+
+
 def play(pid, level, number, attempt=1, budget=500, calm_rank=1, blessing_rank=1, bell_rank=0,
          *, resume=False, resume_safe_pick=False):
     root = batch(level, attempt)
@@ -38,13 +64,26 @@ def play(pid, level, number, attempt=1, budget=500, calm_rank=1, blessing_rank=1
     data = attack_card()
     card = strategy_pack._decode(strategy_pack._encode(data))
     card_path = reports / f"card-{number}.json"
-    if resume:
+    # The pre-send check may abort after the request is written but before
+    # pilot creates a segment. There is no prior input to replay in that case.
+    join = resume and resume_safe_pick and not any(
+        (root / ".artifacts/battle").glob(f"real{number}[a-z]"))
+    if join:
+        from tools.takeover import boundary
+        boundary(snapshot)
+        streak.check(not (reports / f"fair-{number}.jsonl").exists()
+                     and not (reports / f"timing-{number}.json").exists(), "该段已封存")
+        resume = False
+    if resume or (join and card_path.exists()):
         streak.check(json.loads(card_path.read_bytes()) == card, "断点策略卡已变")
     else:
         with card_path.open("x", encoding="utf8") as f:
             json.dump(card, f, ensure_ascii=False)
 
     def segment(n, request):
+        if "takeover_previous" in request and "expected_round" in request:
+            # A fresh join can start after the policy's usual offer-time load.
+            request.update(card["params"])
         if resume_safe_pick:
             request["resume_safe_pick"] = True
         request.update(goal="advance", hud=str(PROJECT / ".local/turns.sqlite"), limit=1200,
@@ -52,7 +91,13 @@ def play(pid, level, number, attempt=1, budget=500, calm_rank=1, blessing_rank=1
         if "expected_round" in request:
             request["budget"] = budget
         name = request["id"]
-        with (reports / f"{name}.json").open("x", encoding="utf8") as f:
+        report_path = reports / f"{name}.json"
+        if report_path.exists() and not (root / ".artifacts/battle" / name).exists():
+            # The pre-send read can reject a request before its first event.
+            # Preserve the rejected request without blocking the next attempt.
+            from uuid import uuid4
+            report_path.rename(reports / f"rejected-{name}-{uuid4().hex}.json")
+        with report_path.open("x", encoding="utf8") as f:
             json.dump(request, f, ensure_ascii=False)
         streak.log("start", level=level, round=n, run=name)
         result = pilot.run(request)["decision"]
@@ -68,18 +113,17 @@ def play(pid, level, number, attempt=1, budget=500, calm_rank=1, blessing_rank=1
         _bind(strategy_pack, active_policy=lambda: (card["id"], card["params"].copy())),
     ):
         if resume:
-            previous = max(streak.BATTLES.glob(f"real{number}[a-z]"), default=None)
-            streak.check(previous and (previous / "event.json").is_file(), "本场无完整断点")
-            request = json.loads((reports / f"real{number}a.json").read_bytes())
-            request["resume_safe_pick"] = resume_safe_pick
-            status = json.loads((previous / "event.json").read_bytes())["decision"]
+            request, status, continuation = prepare_resume(root, pid, number, snapshot, explicit=resume_safe_pick)
             streak.check(status.get("policy") == card["params"] and request["budget"] == budget
                          and request["expected_level"] == level and request["goal"] == "advance"
                          and (request["calm_rank"], request["blessing_rank"], request["bell_rank"])
                          == (calm_rank, blessing_rank, bell_rank), "断点配置不一致")
-            continuation = streak.require_recovery(
-                number, pid, request, previous.name, status, snapshot, manual=True)
+            if "takeover_previous" in continuation:
+                streak.log("takeover", round=number, turn=snapshot["turn"], run=continuation["id"],
+                           remaining=continuation["budget"], partial=continuation["takeover_partial"])
             return streak.drive_segments(number, pid, level, request, continuation)
+        if join:
+            return streak.play(number, pid, level, from_win=False, takeover=snapshot)
         return streak.play(number, pid, level, from_win=False)
 
 

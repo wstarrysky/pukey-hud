@@ -8,13 +8,41 @@ from contextlib import closing, redirect_stdout
 from datetime import datetime, timezone
 
 from pukey import archive, desktop, feed, pilot, runtime
-from tools import fair99, road99, road_lobby, streak
+from tools import challenge_run, fair99, road99, road_lobby, streak, takeover
 from tools.desk_engine import _bind, _image, _progress, _verify
 from tools.road_lobby import dialogue, focus
 from tools.streak import check
 
 SERIES = "full02"
 RESULTS = ("WB_SoulTrickResult_C", "WB_SoulResult_C")
+TRANSITIONS = {
+    "界面正在切换", "视口正在切换", "界面挂载已变化", "没有唯一游戏视口",
+    "界面对象已替换", "界面对象已失效", "不能核实活动菜单", "焦点正在切换", "可见文字已更新",
+}
+SITES = ("留声机", "左画", "右画", "盔甲")
+
+
+def _receipts(series, number):
+    path = series / "challenge.jsonl"
+    if not path.exists():
+        return []
+    rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+    return [r for r in rows if r.get("number", r.get("round")) == number]
+
+
+def _check_confirmation(entries, kind):
+    completed = "victory" if kind == "upgrade" else "enter"
+    if any(r["event"] == completed or (r["event"] == "confirming" and r.get("confirmation") == kind)
+           for r in entries):
+        raise takeover.WaitForBoard("已记录确认，等待切换完成，不会再次确认")
+
+
+def _bar_menu(view):
+    if not view.get("stable") or view.get("active") != "WB_ChoiseSimple_C":
+        return False
+    labels = [w["texts"] for w in view["widgets"] if w["widget"] == view["active"]]
+    return (len(labels) == 1 and labels[0].count("挑战下一轮") == 1
+            and bool(focus(view)) and labels[0].count(focus(view)) == 1)
 
 
 def _write(path, item):
@@ -40,9 +68,46 @@ def _offer_labels(view):
 
 
 class QuickLobby(fair99.FairLobby):
+    _confirming = None
+
     def finish(self):
         self.progress("已胜利 · 处理结算对话")
-        return super().finish()
+        self._confirming = "upgrade"
+        try:
+            return super().finish()
+        finally:
+            self._confirming = None
+
+    def menu(self, name):
+        self._confirming = "enter"
+        try:
+            return super().menu(name)
+        finally:
+            self._confirming = None
+
+    def key(self, key, wait=.38):
+        # A worker may stop between a one-shot confirmation and its receipt.
+        # Guard this boundary across restarts, without treating dialogue as an upgrade.
+        kind = self._confirming
+        if kind:
+            previous = self._last_view
+            check(self.visible() == previous, "菜单或焦点已变化，未发送输入")
+            if kind == "enter":
+                check(_bar_menu(previous) and not self.state()["phases"], "吧台菜单无法核实")
+                if key == "ok":
+                    check(focus(previous) == "挑战下一轮", "未选中挑战下一轮")
+            else:
+                s = self.state()
+                check(s["opponent_bust"] and not s["player_bust"] and "BustBartender" in s["phases"],
+                      "结算状态已变化")
+                if dialogue(previous) and not previous.get("focus"):
+                    return super().key(key, wait)
+                check(previous.get("active") == "WB_LevelUpOk_C" and focus(previous) == "OK",
+                      "未确认升级窗口")
+            if key == "ok":
+                _check_confirmation(_receipts(road_lobby.ROOT, self.n), kind)
+                road_lobby.record("confirming", number=self.n, confirmation=kind)
+        return super().key(key, wait)
 
     def activate_lobby(self, user, hwnd):
         """If focus was refused, activate only a verified visible game client in free roam."""
@@ -87,9 +152,10 @@ class QuickLobby(fair99.FairLobby):
             try:
                 v = self.ui.stable(.025)
                 if v["stable"]:
+                    self._last_view = v
                     return v
             except ValueError as exc:
-                if str(exc) not in ("界面正在切换", "视口正在切换", "界面挂载已变化"):
+                if str(exc) not in TRANSITIONS:
                     raise
             time.sleep(.02)
         raise ValueError("界面未稳定")
@@ -269,35 +335,176 @@ class QuickLobby(fair99.FairLobby):
             super().before_wall_return(receipt, view)
 
 
-def _resume_step(root, s):
-    check(s["level"] == 5 and s["mode"] == "fair", "请先进入挑战模式")
+def _attempt(series, n):
+    """Resolve the actual retry directory, including an interrupted rematch."""
+    trials = [int(file.parents[1].name[3:]) for file in series.glob(f"l5-*/reports/card-{n}.json")
+              if file.parents[1].name[3:].isdigit()]
+    trial = max(trials, default=1)
+    folder = series / f"l5-{trial:02d}"
+    if any((folder / sub / f"fair-battle-{n}.jsonl").exists() for sub in ("examples", "partial")):
+        # The old round has a terminal record. Never write into it again.
+        trial += 1
+    check(1 <= trial <= 999, "重赛编号无效")
+    return trial
+
+
+def _series_for(root, s, pid):
+    """A manually advanced save starts a separate run, never phantom wins."""
+    import re
+    branches = sorted(x.name for x in root.glob("joined-*") if x.is_dir()
+                      and re.fullmatch(r"joined-\d{5}-\d{2}", x.name))
+    series = branches[-1] if branches else SERIES
+    next_id = int(branches[-1].split("-")[1]) + 1 if branches else 1
     n = s["round"]
-    status = fair99.progress(SERIES)
-    if n in status["won"] and s["opponent_bust"] and not s["player_bust"] and "BustBartender" in s["phases"]:
+    check(1 <= n <= 99, "挑战场次无效")
+    ledger = fair99.progress(series)
+    if s["opponent_bust"] and not s["player_bust"] and "BustBartender" in s["phases"]:
+        if n == 99:
+            raise takeover.WaitForBoard("已到最终结算，保留当前画面")
+        if ledger["next_unverified"] == n + 1 and (n in ledger["won"] or ledger.get("first") == n + 1):
+            return series
+        # Resume from a manually finished game without claiming that victory.
+        return f"joined-{next_id:05d}-{n+1:02d}"
+    if ledger["next_unverified"] == n:
+        path = root / series / f"l5-{_attempt(root / series, n):02d}" / "reports" / f"real{n}a.json"
+        if not path.exists() or json.loads(path.read_bytes()).get("expected_pid") == pid:
+            return series
+    # Do not modify the original series after a game restart or a manual gap.
+    if s["phases"]:
+        takeover.boundary(s)
+    if s.get("level") != 5 or s.get("mode") != "fair":
+        raise takeover.WaitForBoard("请进入挑战模式")
+    return f"joined-{next_id:05d}-{n:02d}"
+
+
+def _resume_step(root, s, series_name=SERIES, pid=None):
+    if s["level"] != 5:
+        raise takeover.WaitForBoard("请进入挑战模式，等待时不会操作菜单")
+    check(s["mode"] == "fair", "只接管公开对局")
+    n = s["round"]
+    status = fair99.progress(series_name)
+    if (status["next_unverified"] == n + 1 and s["opponent_bust"]
+            and not s["player_bust"] and "BustBartender" in s["phases"]):
         check(n < 99, "挑战已完成")
+        _check_confirmation(_receipts(root / series_name, n), "upgrade")
         return "victory"
     check(status["next_unverified"] == n, "当前场次与连续实打记录不符")
-    series = root / SERIES
+    series = root / series_name
     if not s["phases"]:
-        path = series / "challenge.jsonl"
-        rows = [json.loads(line) for line in path.read_bytes().splitlines()] if path.exists() else []
-        current = [r for r in rows if r.get("number", r.get("round")) == n]
+        current = _receipts(series, n)
         if not current:
             return "lobby"
-        if (current[-1].get("site") in ("留声机", "左画", "右画", "盔甲")
+        if (current[-1].get("site") in SITES
                 and current[-1]["event"] in ("soul", "no_offer", "declined")):
             return "wall_return"
-        raise ValueError("采购尚未确认，请先回到本场首轮酒单再恢复，避免重复购买")
-    if (series / "l5-01" / "reports" / f"card-{n}.json").is_file():
+        raise takeover.WaitForBoard("采购结果尚未确认，请回到酒单，避免重复购买")
+    takeover.stable(s)
+    batch = series / f"l5-{_attempt(series, n):02d}"
+    if (batch / "reports" / f"card-{n}.json").is_file():
+        if not any((batch / ".artifacts/battle").glob(f"real{n}[a-z]")):
+            takeover.boundary(s)
+        elif pid is not None:
+            road99.prepare_resume(batch, pid, n, s)
         return "continue"
-    check(streak.confirmed_offer(s, n, 5), "请先进入本场首轮酒单")
-    return "offer"
+    if streak.confirmed_offer(s, n, 5) and s["reroll_cost"] == 0:
+        return "offer"
+    takeover.boundary(s)
+    return "continue"
+
+
+def _resolve(root, game):
+    s = pilot._read(game)
+    if s["level"] != 5 or s.get("mode") != "fair" or not 1 <= s["round"] <= 99:
+        raise takeover.WaitForBoard("等待进入挑战对局或酒吧")
+    time.sleep(.12)
+    if pilot._read(game) != s:
+        raise takeover.WaitForBoard("画面切换中，等局面稳定再接手")
+    series = _series_for(root, s, game.pid)
+    won = s["opponent_bust"] and not s["player_bust"] and "BustBartender" in s["phases"]
+    if not s["phases"] or won:
+        with closing(road_lobby.Visible()) as ui:
+            check(ui.pid == game.pid, "游戏进程已更换")
+            view = ui.stable()
+        if not view["stable"] or pilot._read(game) != s:
+            raise takeover.WaitForBoard("等待界面和场次稳定")
+        if won:
+            if not ((dialogue(view) and not view.get("focus")) or
+                    (view["active"] == "WB_LevelUpOk_C" and focus(view) == "OK")):
+                raise takeover.WaitForBoard("等待胜利对话或升级确认")
+        else:
+            return s, series, _lobby_step(root, series, s, view, game.pid)
+    step = _resume_step(root, s, series, game.pid)
+    return s, series, step
+
+
+def _lobby_step(root, series, s, view, pid):
+    """Read-only handoff. Existing routes recheck the site and quote before acting."""
+    records = _receipts(root / series, s["round"])
+    _check_confirmation(records, "enter")
+    if any("Title" in w["widget"] or "BeforeStart" in w["widget"] for w in view["widgets"]):
+        raise takeover.WaitForBoard("等待进入挑战酒吧，不操作标题或开局菜单")
+    if _bar_menu(view):
+        return "bar"
+    if _offer_labels(view) and not records:
+        # Only the gramophone is first on the established shopping route.
+        # An existing offer without a receipt is ambiguous even at the right site.
+        with closing(road_lobby.Explore()) as explore:
+            check(explore.pid == pid, "游戏进程已更换")
+            pos = explore.observe()
+        if (pos["level"] == 5 and pos["round"] == s["round"] and 92 < pos["xyz"][2] < 100
+                and abs(pos["yaw"] + 90) < 5 and math.dist(pos["xyz"][:2], challenge_run.GRAM[-1]) <= 14):
+            return "lobby"
+    if dialogue(view) or view["active"] in RESULTS:
+        receipt = records[-1] if records else {}
+        if (receipt.get("event") != "soul" or receipt.get("site") not in SITES
+                or receipt.get("coins") != s["coins"] or receipt.get("coins_before") != s["coins"] + 50):
+            raise takeover.WaitForBoard("等待可核对的采购结果或酒单")
+    elif view["active"] or view.get("focus") or any(
+        any(k in w["widget"] for k in ("Dialogue", "Choise", "Choice", "Result", "Menu", "Confirm"))
+        for w in view["widgets"]
+    ):
+        raise takeover.WaitForBoard("请退出当前菜单，助手正在等待酒吧或酒单")
+    return _resume_step(root, s, series, pid)
 
 
 def resume_probe(root):
     with (_bind(runtime, GAME=_image()), _bind(fair99, ROOT=root), closing(runtime.Runtime()) as game):
-        s = pilot._read(game)
-        return {"pid": game.pid, "round": s["round"], "step": _resume_step(root, s)}
+        try:
+            s, _, step = _resolve(root, game)
+        except ValueError as exc:
+            if isinstance(exc, takeover.WaitForBoard):
+                reason = str(exc)
+            elif str(exc) in TRANSITIONS or str(exc) in (
+                "请先进入对局", "无效游戏对象", "角色状态无效", "没有唯一可验证的探索场景",
+                "对局期间关闭探索定位", "当前并非可核对的玩家探索视角", "镜头切换或玩家姿态不稳定",
+            ):
+                reason = "等待进入挑战对局或酒吧"
+            else:
+                raise
+            return {"pid": game.pid, "waiting": True, "reason": reason}
+        return {"pid": game.pid, "round": s["round"], "step": step}
+
+
+def _ready_at_start(root, game, n, stop):
+    """Close the race between the one-shot probe and the worker starting.
+
+    Retry only the read-only part. Never restart a worker that could have sent input.
+    """
+    while not stop.exists():
+        try:
+            s, series, actual = _resolve(root, game)
+        except ValueError as exc:
+            if not isinstance(exc, takeover.WaitForBoard) and str(exc) not in TRANSITIONS:
+                raise
+            _progress(root, n, 0, f"等待接管 · {exc}")
+            for _ in range(10):
+                if stop.exists():
+                    break
+                time.sleep(.1)
+            continue
+        check(s["round"] == n, "接管时场次已变化，未发送输入")
+        return series, actual
+    return None
 
 
 def hud_fields(frame):
@@ -364,16 +571,18 @@ def run(root, data):
           _bind(pilot, STOP=stop), _bind(streak, STOP=stop), _bind(road_lobby, STOP=stop),
           (root / "driver.log").open("a", encoding="utf8", buffering=1) as log, redirect_stdout(log)):
         with closing(runtime.Runtime()) as game:
-            s = pilot._read(game)
-            check(game.pid == pid and s["level"] == 5 and s["round"] == n, "挑战位置已改变")
-        if step == "continue":
-            step = _resume_step(root, s)
+            check(game.pid == pid, "挑战进程已改变")
+            ready = _ready_at_start(root, game, n, stop)
+            if ready is None:
+                return {"message": "已手动停止", "won": []}
+            series, step = ready
         if not (root / "batch.json").exists():
             (root / "batch.json").write_text(json.dumps({
                 "name": "挑战全实打 · 强进攻", "level": 5, "first": n, "goal": "advance", "budget": budget,
                 "created": datetime.now().astimezone().isoformat(), "strategy": card["id"]}), encoding="utf8")
         try:
-            progress = fair99.run(SERIES, pid, n, step=step, budget=budget)
+            trial = _attempt(root / series, n) if step in ("continue", "offer") else 1
+            progress = fair99.run(series, pid, n, step=step, budget=budget, attempt=trial)
         except Exception as exc:
             traceback.print_exc(file=log)
             if not stop.exists():
@@ -384,5 +593,5 @@ def run(root, data):
                     latest = {}
                 _progress(root, latest.get("round", n), latest.get("turn", 0), str(exc))
                 raise
-            return {"message": "已手动停止", "won": fair99.progress(SERIES)["won"]}
+            return {"message": "已手动停止", "won": fair99.progress(series)["won"]}
     return {"message": f"全实打已胜 {len(progress['won'])} 场，查看归档了解结算", "won": progress["won"]}

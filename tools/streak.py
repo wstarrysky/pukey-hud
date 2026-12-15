@@ -148,11 +148,12 @@ def save(n, level=3):
         last = json.loads(dest_report.read_bytes().splitlines()[-1])
         if last.get("stop") == "paused":
             dest_report = OUTPUT / f"fair-{n}-{folders[-1].name}.jsonl"
-    info = export(folders[0], dest_report)
+    info = export(folders[-1], dest_report)
     check(info["round"] == n and info["level"] == level, "archive mismatch")
     data = dest_report.read_bytes()
-    dest = ROOT / "examples" / f"fair-battle-{n}.jsonl"
+    dest = ROOT / ("partial" if info.get("incomplete") else "examples") / f"fair-battle-{n}.jsonl"
     if info["outcome"] != "paused":
+        dest.parent.mkdir(parents=True, exist_ok=True)
         if not dest.exists():
             with dest.open("xb") as f:
                 f.write(data)
@@ -346,6 +347,9 @@ def manual_checkpoint(source, initial, status, s, pid):
                expected_checkpoint=deepcopy(s), reset_used=not new_offer and last.get("reset_used", False),
                stimulant_used=not new_offer and last.get("stimulant_used", False))
     req.pop("expected_round")
+    for key in ("takeover_previous", "takeover_partial", "takeover_paid", "takeover_target",
+                "takeover_untracked_pick", "takeover_transformed", "takeover_second", "forced", "turn"):
+        req.pop(key, None)
     return req
 
 
@@ -432,6 +436,11 @@ def recovery(n, pid, initial, previous, status, s):
         "stimulant_used": evt.get("stimulant_used", False),
     }
     req.pop("expected_round")
+    for key in ("takeover_previous", "takeover_partial", "takeover_paid", "expected_checkpoint",
+                "takeover_target", "takeover_untracked_pick", "takeover_transformed", "takeover_second"):
+        req.pop(key, None)
+    if kind == "expected_checkpoint":
+        req["expected_checkpoint"] = deepcopy(s)
     if evt.get("goal"):
         req.update(goal=evt["goal"], kiss_used=bool(evt.get("kiss_used")))
     if kind == "expected_resume_state":
@@ -514,14 +523,17 @@ def require_recovery(n, pid, initial, previous, status, current, *, manual=False
     return request
 
 
-def play(n, pid, level=3, *, from_win=True):
+def play(n, pid, level=3, *, from_win=True, takeover=None):
     check(not any(BATTLES.glob(f"real{n}[a-z]")), "battle exists")
     with closing(Runtime()) as game:
         check(game.pid == pid, "game process changed")
         if from_win:
             check(level == 3 and n > 4, "unverified lobby route")
             enter(game, n)
-        check(confirmed_offer(_read(game), n, level), "offer changed")
+        if takeover is None:
+            check(confirmed_offer(_read(game), n, level), "offer changed")
+        else:
+            check(level == 5 and _read(game) == takeover, "接管局面已变化")
     request = {
         "id": f"real{n}a",
         "action": "drive",
@@ -538,6 +550,15 @@ def play(n, pid, level=3, *, from_win=True):
         "expected_level": level,
         "expected_round": n,
     }
+    if takeover is not None:
+        from tools.takeover import boundary, table_context
+        phase = boundary(takeover)
+        request.update(expected_checkpoint=deepcopy(takeover), takeover_previous=None,
+                       takeover_partial=True, drinks=takeover["deck"],
+                       takeover_paid=phase in ("PlayDrinkToBoard", "SuggestChangeRules")
+                                      and takeover["reroll_cost"] > 0)
+        if phase in ("SelectTrickCard", "SelectGlassPlayer"):
+            request.update(table_context(takeover))
     return drive_segments(n, pid, level, request, request)
 
 

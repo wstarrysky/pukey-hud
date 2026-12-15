@@ -67,7 +67,13 @@ def progress(series):
             if site in ("左画", "右画")]
     result = road99.progress(root)
     wins = result["won"]
-    check(wins == list(range(1, len(wins) + 1)) and len(wins) <= 99, "缺少连续胜局归档")
+    entry = re.fullmatch(r"joined-\d{5}-(\d{2})", series)
+    first = int(entry[1]) if entry else 1
+    check(1 <= first <= 99 and wins == list(range(first, first + len(wins)))
+          and first + len(wins) <= 100, "缺少连续胜局归档")
+    if entry:
+        result.update(first=first, next_unverified=first + len(wins) if first + len(wins) <= 99 else None,
+                      completed=False)
     return dict(result, series=series, grades=grades, root=str(root),
                 purchases=len(receipts), wall_purchases=wall, wall_cost=50 * len(wall))
 
@@ -163,7 +169,8 @@ def run(series, pid, number, through=99, step="offer", route="all", attempt=1,
             if not resume:
                 _check_unused(n, trial)
             else:
-                check(not (road99.batch(5, trial) / "examples" / f"fair-battle-{n}.jsonl").exists(),
+                check(not any((road99.batch(5, trial) / sub / f"fair-battle-{n}.jsonl").exists()
+                              for sub in ("examples", "partial")),
                       "此场已归档，不能重复驾驶")
             grades = status["grades"]
             return road99.play(pid, level, n, trial, budget, max(rank, grades["无名"]),

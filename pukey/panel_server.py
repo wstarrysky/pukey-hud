@@ -89,9 +89,11 @@ def replay_view(payload, *, library=archive):
 
 
 class PanelServer(ThreadingHTTPServer):
-    def __init__(self, port, *, library=archive):
+    def __init__(self, port, *, library=archive, external_live=False):
         self.library = library
-        self.session = Session()
+        # The desktop driver and watcher already publish to this feed. Multiple
+        # tabs must not start another game reader or archive observed positions.
+        self.session = None if external_live else Session()
         self.lock = threading.Lock()
         self.closing = threading.Event()
         self.streams = threading.Condition()
@@ -102,6 +104,8 @@ class PanelServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), Handler)
 
     def auto_read(self, db, after):
+        if self.session is None:
+            return
         # One sampler for all browser tabs. Do not solve, archive or publish
         # the same observation on every tick.
         with self.lock:
@@ -145,7 +149,8 @@ class PanelServer(ThreadingHTTPServer):
         with self.streams:
             self.streams.wait_for(lambda: not self.clients, timeout=2)
         with self.lock:
-            self.session.close()
+            if self.session is not None:
+                self.session.close()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -193,7 +198,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
         except ValueError:
             return self.reply({"error": "无效帧号"}, 400)
-        live = args.get("live") == ["1"]
+        live = self.server.session is not None and args.get("live") == ["1"]
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -284,7 +289,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(data, mime=mime, graph=True)
         if url.path in FILES:
             file, mime = FILES[url.path]
-            return self.reply((STATIC / file).read_bytes(), mime=mime)
+            data = (STATIC / file).read_bytes()
+            if url.path == "/" and self.server.session is None:
+                data = data.replace(b"<html ", b"<html data-desktop-feed ", 1)
+            return self.reply(data, mime=mime)
         if url.path == "/api/events":
             return self._stream(url.query)
         if url.path == "/api/battles":
@@ -319,6 +327,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("试算深度限 0 到 4 张")
                 frame = explain(payload)
             elif self.path == "/api/live":
+                if self.server.session is None:
+                    return self.reply({"error": "桌面助手已负责读取局面，请使用跟随最新"}, 409)
                 with self.server.lock:
                     frame = self.server.session.dispatch({"op": "next", "record": True, "follow_strategy": True})
             else:

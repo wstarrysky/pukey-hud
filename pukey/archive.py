@@ -23,6 +23,8 @@ def _open():
         "CREATE TABLE IF NOT EXISTS completed("
         "battle TEXT PRIMARY KEY, level INTEGER, round INTEGER, outcome TEXT)"
     )
+    db.execute("CREATE TABLE IF NOT EXISTS takeovers("
+               "battle TEXT PRIMARY KEY, pid INTEGER, gaps TEXT NOT NULL)")
     return db
 
 
@@ -32,13 +34,15 @@ def battles() -> list[dict]:
         results = [
             {
                 "id": uid,
-                "label": f"第 {number + 2} 场 · {level}-{round_no}",
+                "label": f"第 {number + 2} 场 · {level}-{round_no}" + (" · 含人工空窗" if partial else ""),
+                **({"incomplete": True} if partial else {}),
                 "level": level,
                 "round": round_no,
                 "outcome": outcome,
             }
-            for number, uid, level, round_no, outcome in db.execute(
-                "SELECT rowid,* FROM completed ORDER BY rowid DESC"
+            for number, uid, level, round_no, outcome, partial in db.execute(
+                "SELECT c.rowid,c.*,t.gaps!='[]' FROM completed c "
+                "LEFT JOIN takeovers t ON t.battle=c.battle ORDER BY c.rowid DESC"
             )
             if (ROOT / f"{uid}.jsonl").is_file()
         ]
@@ -163,6 +167,150 @@ def session_id(folder: Path, before: dict) -> str:
         return uid
 
 
+def _takeover_segment(folder, pid, location, following):
+    """Read a closed local segment strictly, including receipts for logged key intents."""
+    def read_rows(name):
+        file = folder / name
+        if not file.exists():
+            return []
+        if file.resolve().parent != folder:
+            raise ValueError("接管记录路径不匹配")
+        return [json.loads(line) for line in file.read_text(encoding="utf-8-sig").splitlines()]
+
+    if (folder / "event.json").resolve().parent != folder:
+        raise ValueError("接管停止记录路径不匹配")
+    log = _read(folder)
+    status = log.get("decision") or {}
+    rows = read_rows("events.jsonl")
+    if (log.get("action") not in ("drive", "auto")
+            or status.get("stop") not in ("stopped", "limit", "waiting_for_input", "no_decision",
+                                          "certain_loss", "risk_review", "no_focus", "round_changed")
+            or type(status.get("keys")) is not int or status["keys"] != len(rows)
+            or status.get("last") != (rows[-1]["decision"] if rows else None)
+            or (not rows and status["stop"] not in ("stopped", "waiting_for_input"))):
+        raise ValueError("接管历史缺少可信的停止记录")
+    times = read_rows("timing.jsonl")
+    empty_wait = not rows and status["stop"] == "waiting_for_input"
+    if empty_wait:
+        # A changed checkpoint can stop drive before its first key. Require the
+        # terminal timer as independent evidence, never infer silence from a missing file.
+        timer = times[0] if len(times) == 1 and isinstance(times[0], dict) else {}
+        if ("last" not in status or type(status.get("spent")) is not int or status["spent"] != 0
+                or timer.get("stop") != "waiting_for_input"
+                or set(timer) - {"stop", "utc", "elapsed_ms", "observe_ms", "ready_ms", "menu_ms", "skipped"}
+                or not isinstance(timer.get("skipped"), list)
+                or any(type(timer.get(k)) not in (int, float) or not 0 <= timer[k] < float("inf")
+                       for k in ("elapsed_ms", "observe_ms"))):
+            raise ValueError("零按键等待缺少完整的停止回执")
+    if (folder / "timing.jsonl").exists():
+        if len(times) != len(rows) + 1 or times[-1].get("stop") != status["stop"]:
+            raise ValueError("接管历史缺少发送记录")
+    for seq, row in enumerate(rows, 1):
+        if (row.get("seq") != seq or row.get("run") != folder.name or "cheat" in row
+                or type(row.get("pid")) is not int or row["pid"] <= 0
+                or (pid is not None and row["pid"] != pid)):
+            raise ValueError("接管历史进程或操作顺序不一致")
+        pid = row["pid"]
+        if times:
+            sent = times[seq-1]
+            if (sent.get("seq") != seq or sent.get("turn") != row["before"]["turn"]
+                    or sent.get("key") != row["key"] or sent.get("action") != row["decision"]["action"]
+                    or type(sent.get("send_ms")) not in (int, float)):
+                raise ValueError("接管历史无法核对按键发送记录")
+    start, end = log.get("before"), log.get("after")
+    if status["stop"] == "round_changed":
+        if not _draw_to_rules(log, following):
+            raise ValueError("无法核实跨阶段的规则报价")
+        end = following
+    states = [start, *(e["before"] for e in rows), end]
+    for s in states:
+        if (not isinstance(s, dict) or "cheat" in s or s.get("mode") != "fair"
+                or s.get("player_bust") or s.get("opponent_bust")
+                or type(s.get("turn")) is not int or s["turn"] < 1
+                or tuple(s.get(k) for k in ("level", "round", "lives")) != location):
+            raise ValueError("接管历史对局或生命不一致")
+    if any(b["turn"]-a["turn"] not in (0, 1) for a, b in zip(states, states[1:])):
+        raise ValueError("历史段内回合不连续")
+    return start, end, pid, empty_wait
+
+
+def link_takeover(folder: Path, before: dict, previous: Path | None, *, partial=True) -> str:
+    """Link verified local copies in suffix order. Do not edit original paused archives."""
+    folder = folder.resolve(strict=True)
+    location = tuple(before.get(k) for k in ("level", "round", "lives"))
+    level, number, lives = location
+    pid = before.get("pid")
+    if (type(partial) is not bool or before.get("mode") != "fair" or "cheat" in before
+            or any(type(v) is not int for v in location) or lives < 0
+            or type(before.get("turn")) is not int or before["turn"] < 1
+            or before.get("player_bust") or before.get("opponent_bust")
+            or (pid is not None and (type(pid) is not int or pid <= 0))
+            or not re.fullmatch(f"real{number}[a-z]", folder.name) or any(folder.iterdir())):
+        raise ValueError("接管目录或局面无效")
+    prefix = f"real{number}"
+    prior = [folder.with_name(prefix+chr(i)) for i in range(ord("a"), ord(folder.name[-1]))]
+    if (previous is None and (prior or not partial)
+            or previous is not None and (not prior or previous.resolve(strict=True) != prior[-1])
+            or any(p.resolve() != p or not p.is_dir() for p in prior)
+            or any(p.name > folder.name for p in folder.parent.glob(prefix+"[a-z]"))):
+        raise ValueError("接管缺少连续的本地分段")
+
+    def stable(s):
+        return {k: v for k, v in s.items() if k not in ("pid", "focus", "cursor", "cups")} | {
+            "cups": [{k: v for k, v in c.items() if k != "focus"} for c in s.get("cups", [])]
+        }
+
+    with closing(_open()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM runs WHERE folder=?", (str(folder),)).fetchone():
+            raise ValueError("接管目录已登记")
+        uid, gaps, last = None, [], None
+        for i, path in enumerate(prior):
+            existing = db.execute(
+                "SELECT r.battle,c.outcome,c.level,c.round,t.pid,t.gaps FROM runs r "
+                "LEFT JOIN completed c ON c.battle=r.battle LEFT JOIN takeovers t ON t.battle=r.battle "
+                "WHERE r.folder=?", (str(path),)
+            ).fetchone()
+            if existing:
+                old, outcome, stage, seat, old_pid, old_gaps = existing
+                if outcome is not None and (outcome != "paused" or (stage, seat) != (level, number)):
+                    raise ValueError("不能合并已结算或其他关卡的记录")
+                if old_gaps is not None:
+                    if (pid and old_pid and old_pid != pid) or (uid and uid != old):
+                        raise ValueError("已有接管会话不匹配")
+                    uid, pid = old, old_pid or pid
+                    for gap in json.loads(old_gaps):
+                        if gap not in gaps:
+                            gaps.append(gap)
+            following = (_read(prior[i+1]).get("before") if i+1 < len(prior)
+                         else {k: v for k, v in before.items() if k != "pid"})
+            start, end, pid, empty_wait = _takeover_segment(path, pid, location, following)
+            if last and start["turn"] < last["turn"]:
+                raise ValueError("历史段之间发生回合倒退")
+            if (not last and start["turn"] > 1) or (last and stable(last) != stable(start)):
+                gap = {"after_turn": last["turn"] if last else None, "before_turn": start["turn"]}
+                if gap not in gaps:
+                    gaps.append(gap)
+            if empty_wait and stable(start) != stable(end):
+                gap = {"after_turn": start["turn"], "before_turn": end["turn"]}
+                if gap not in gaps:
+                    gaps.append(gap)
+            last = end
+        if last and before["turn"] < last["turn"]:
+            raise ValueError("接管回合已倒退")
+        if not partial and (not last or stable(last) != stable(before)):
+            raise ValueError("连续接管前后局面不一致")
+        if partial:
+            gaps.append({"after_turn": last["turn"] if last else None, "before_turn": before["turn"]})
+        uid = uid or uuid4().hex
+        db.execute("INSERT INTO takeovers VALUES (?,?,?) ON CONFLICT(battle) "
+                   "DO UPDATE SET gaps=excluded.gaps", (uid, pid, json.dumps(gaps)))
+        for path in [*prior, folder]:
+            db.execute("INSERT INTO runs VALUES (?,?) ON CONFLICT(folder) "
+                       "DO UPDATE SET battle=excluded.battle", (str(path), uid))
+    return uid
+
+
 def _public(s, level, round_no):
     if not isinstance(s, dict) or s.get("mode") != "fair" or "cheat" in s:
         return None
@@ -198,6 +346,7 @@ def _confirmed(folders, level, round_no):
                         k: row[k]
                         for k in (
                             "drinks", "budget", "paid", "forced", "transformed", "policy",
+                            "partial_table", "takeover_untracked_pick",
                             "goal", "kiss_used", "calm_rank", "blessing_rank", "bell_rank",
                             "seq", "run", "utc", "elapsed", "strategy_id", "engine_id", "reset_used", "stimulant_used",
                         )
@@ -247,10 +396,15 @@ def finalize(folder: Path, *, paused=False) -> str | None:
             Path(row[0])
             for row in db.execute("SELECT folder FROM runs WHERE battle=? ORDER BY rowid", (uid,))
         ]
+        takeover = db.execute("SELECT gaps FROM takeovers WHERE battle=?", (uid,)).fetchone()
+        gaps = json.loads(takeover[0]) if takeover else []
+        if takeover:
+            # A copied segment a can have a later rowid than an already indexed b.
+            folders.sort(key=lambda item: item.name)
         if not folders or folders[-1] != folder:
             return None
         rows = list(_confirmed(folders, level, round_no))
-        if not rows and stop != "certain_loss":
+        if not rows and stop != "certain_loss" and not gaps:
             return None
         if paused:
             snapshot = {
@@ -269,6 +423,8 @@ def finalize(folder: Path, *, paused=False) -> str | None:
             rows.append(snapshot)
         else:
             rows.append({"before": after, "stop": "settlement", "outcome": outcome})
+        if gaps:
+            rows[-1].update(incomplete=True, gaps=gaps)
         _store(db, uid, level, round_no, outcome, rows)
     return uid
 

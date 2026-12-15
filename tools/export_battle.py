@@ -11,7 +11,8 @@ from pukey import analysis, archive
 def verify(path, battle):
     rows = [json.loads(line) for line in path.read_text(encoding="utf8").splitlines()]
     level, number, outcome = (battle[k] for k in ("level", "round", "outcome"))
-    if len(rows) < 2 or outcome not in {"win", "loss", "draw", "paused"}:
+    if (not rows or (len(rows) < 2 and not battle.get("incomplete"))
+            or outcome not in {"win", "loss", "draw", "paused"}):
         raise ValueError("对局未归档或结果未知")
     turns = []
     for row in rows:
@@ -21,9 +22,27 @@ def verify(path, battle):
         turns.append(s["turn"])
     if any(row.get("key") != "ok" or not row.get("decision") for row in rows[:-1]):
         raise ValueError("存在未确认操作")
-    if turns != sorted(turns) or set(turns) != set(range(1, turns[-1] + 1)):
-        raise ValueError("回合不连续")
     end = rows[-1]
+    if any(type(t) is not int or t < 1 for t in turns) or turns != sorted(turns):
+        raise ValueError("回合顺序不符")
+    gaps = end.get("gaps", [])
+    if (not isinstance(gaps, list) or end.get("incomplete", False) is not bool(gaps)
+            or bool(gaps) != battle.get("incomplete", False)):
+        raise ValueError("人工空窗标记不一致")
+    intervals = []
+    for gap in gaps:
+        if not isinstance(gap, dict) or set(gap) != {"after_turn", "before_turn"}:
+            raise ValueError("人工空窗格式不符")
+        start, stop = gap["after_turn"], gap["before_turn"]
+        if start is None:
+            start = 1
+        if type(start) is not int or type(stop) is not int or not 1 <= start <= stop <= turns[-1]:
+            raise ValueError("人工空窗范围不符")
+        intervals.append((start, stop))
+    seen = set(turns)
+    if any(t not in seen and not any(a <= t <= b for a, b in intervals)
+           for t in range(1, turns[-1] + 1)):
+        raise ValueError("回合不连续")
     if outcome == "paused":
         if end.get("stop") != "paused" or s["player_bust"] or s["opponent_bust"]:
             raise ValueError("暂停状态不一致")
@@ -42,6 +61,7 @@ def verify(path, battle):
     check = analysis.replay(path)
     return dict(
         battle,
+        **({"gaps": gaps} if gaps else {}),
         turns=turns[-1],
         frames=check["frames"],
         compared=check["compared"],

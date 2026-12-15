@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = (Get-Item -LiteralPath "$PSScriptRoot\..\..").FullName
 if (!$Stage) { $Stage = Join-Path $root '.artifacts\desktop\stage' }
-if (!$Setup) { $Setup = Join-Path $root 'output\PukeyDesk-0.1.8-Setup.exe' }
+if (!$Setup) { $Setup = Join-Path $root 'output\PukeyDesk-0.1.11-Setup.exe' }
 $Stage = (Get-Item -LiteralPath $Stage).FullName.TrimEnd('\')
 $Setup = (Get-Item -LiteralPath $Setup).FullName
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PukeyDesk'

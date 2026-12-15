@@ -13,7 +13,7 @@ from .combo import (
     solve,
 )
 from .offer import pause
-from .pilot import CARDS, ENGINE_ID, baseline_plan, discard_options, second_cup
+from .pilot import CARDS, ENGINE_ID, baseline_plan, discard_options, playable, second_cup
 
 PHASES = {
     "PlayDrinkToBoard": "offer",
@@ -85,6 +85,61 @@ def _unknown(action, title, **more):
         "sequence": [title],
         **more,
     }
+
+
+def partial_table_action(s):
+    """One public check or a bounded drink, never a guessed menu."""
+    if ((s.get("level") != 5 and not (s.get("observer") and s.get("level") in range(1, 5)))
+            or s.get("mode") != "fair" or "cheat" in s or s.get("coin")
+            or s.get("targeting") or s["phases"] not in (["SelectTrickCard"], ["SelectGlassPlayer"])
+            or len(s["cups"]) != 3 or s.get("forced") or s["player_bust"] or s["opponent_bust"]):
+        return None
+    known = []
+    dark = []
+    for i, cup in enumerate(s["cups"]):
+        if not cup["known"]:
+            dark.append(i)
+            continue
+        value, scale = cup["alcohol"], cup.get("multiplier", 1)
+        if (type(value) is not int or type(scale) not in (float, int)
+                or not 1 <= scale <= 999 or int(scale) != scale):
+            return None
+        known.append((round(value * scale), i))
+    rules = set(s["rules"])
+    if (dark and (not known or min(known)[0] > 1) and s["phases"] == ["SelectTrickCard"]
+            and 19 not in rules and any(c and c["id"] == 1 and playable(s, c) for c in s["hand"])):
+        return dict(action="use", card="查验", slot=dark[0], title=f"使用查验 · {'左中右'[dark[0]]}杯",
+                    reason="本轮酒单缺失，先免费查验，再根据公开结果重算。")
+    # Ignore beneficial passive reductions. Reserve the entire possible rule 17
+    # deduction and account for each hangover. A hidden card could be a passive.
+    if not all(s["hand"]):
+        return None
+    untracked = s.get("takeover_untracked_pick")
+    penalty = (2 if untracked else 1) * sum(c["id"] == 201 for c in s["hand"]) + (10 if 17 in rules else 0)
+    ceiling = {(): 5, (1,): 10, (2,): 15, (3,): 5, (4,): 9}.get(tuple(sorted(rules)))
+    if known:
+        value, slot = min(known)
+        why = f"已明杯为 {value} 度"
+    else:
+        # Only uniform public rule families have a usable bound. Never infer a
+        # distribution, a position, or a safe ceiling for a mixed/special order.
+        value = ceiling
+        if value is None:
+            return None
+        slot = 0
+        why = f"按当前规则最高 {value} 度检查余量"
+    if untracked:
+        if dark and ceiling is None:
+            return None
+        # The other cup could have been picked manually. Never rely on a
+        # reduction, a successful skill, or a negative first drink to survive.
+        value = max(value, 0) + max([0, *(v for v, i in known if i != slot),
+                                    *([ceiling] if dark else [])])
+        why += "，同时预留另一杯的余量"
+    if max(0, s["player"] + value) + penalty >= s["player_max"]:
+        return None
+    return dict(action="pick", slot=slot, title=f"选{'左中右'[slot]}杯",
+                reason=f"本轮酒单缺失，{why}，计入额外损耗后仍有余量。")
 
 
 def _solver_input(state):
@@ -314,6 +369,13 @@ def _report(s, deck, budget, *, depth, paid):
                 {"label": "候选数量", "value": str(len(result["options"]))},
             ]
         )
+    elif phase in ("play", "pick") and not drinks and s.get("partial_table"):
+        d = partial_table_action(s)
+        state["partial_table"] = True
+        result["decision"] = d
+        if d:
+            result["options"] = [{**_unknown(d["action"], d["title"]), **d}]
+        result["assumptions"] = ["中途接管缺少原酒单，仅核对已公开的杯位和本轮风险，不估算胜率。"]
     elif phase == "discard":
         state.update(discard=s["discard"], marked=s["marked"])
         choices = discard_options(s)
@@ -538,6 +600,8 @@ def replay(path, publish=False, *, collect=False):
                     "kiss_used": r.get("kiss_used", False),
                     "reset_used": r.get("reset_used", False),
                     "stimulant_used": r.get("stimulant_used", False),
+                    "partial_table": r.get("partial_table", False),
+                    "takeover_untracked_pick": r.get("takeover_untracked_pick", False),
                     "transformed": r.get("transformed", raw.get("transformed", [])),
                     "forced": r.get("forced", raw.get("forced")),
                 },

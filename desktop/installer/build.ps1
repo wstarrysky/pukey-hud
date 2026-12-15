@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Get-Item -LiteralPath "$PSScriptRoot\..\..").FullName
 New-Item -ItemType Directory -Force (Join-Path $root 'output') | Out-Null
 if (!$Stage) { $Stage = Join-Path $root '.artifacts\desktop\stage' }
-if (!$Output) { $Output = Join-Path $root 'output\PukeyDesk-0.1.8-Setup.exe' }
+if (!$Output) { $Output = Join-Path $root 'output\PukeyDesk-0.1.11-Setup.exe' }
 $Stage = (Get-Item -LiteralPath $Stage).FullName.TrimEnd('\')
 $Output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
 if (!(Test-Path -LiteralPath "$Stage\PukeyDesk.exe" -PathType Leaf)) { throw 'Missing staged PukeyDesk.exe' }

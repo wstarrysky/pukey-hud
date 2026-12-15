@@ -6,14 +6,14 @@ from pathlib import Path
 from .capture import capture
 
 
-def game_window():
+def game_window(*, allow_minimized=False):
     if not hasattr(ctypes, "windll"):
         raise ValueError("实时对局仅支持 Windows")
     user = ctypes.windll.user32
     user.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
     user.FindWindowW.restype = wintypes.HWND
     game = user.FindWindowW("UnrealWindow", "酒鬼女神的酒诡")
-    if not game or user.IsIconic(wintypes.HWND(game)):
+    if not game or (not allow_minimized and user.IsIconic(wintypes.HWND(game))):
         raise ValueError("找不到游戏，请还原简体中文版窗口")
     return user, game
 

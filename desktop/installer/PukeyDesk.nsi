@@ -5,11 +5,11 @@ SetCompressor /SOLID lzma
 Name "Pukey Desk"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\PukeyDesk"
-VIProductVersion "0.1.8.0"
+VIProductVersion "0.1.11.0"
 VIAddVersionKey "ProductName" "Pukey Desk"
-VIAddVersionKey "ProductVersion" "0.1.8"
+VIAddVersionKey "ProductVersion" "0.1.11"
 VIAddVersionKey "FileDescription" "Pukey Desk 安装程序"
-VIAddVersionKey "FileVersion" "0.1.8"
+VIAddVersionKey "FileVersion" "0.1.11"
 VIAddVersionKey "LegalCopyright" "Pukey Desk contributors"
 
 !include "MUI2.nsh"
@@ -124,7 +124,7 @@ Section "Pukey Desk 主程序和开始菜单" Main
   SetOutPath "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "${ARP}" "DisplayName" "Pukey Desk"
-  WriteRegStr HKCU "${ARP}" "DisplayVersion" "0.1.8"
+  WriteRegStr HKCU "${ARP}" "DisplayVersion" "0.1.11"
   WriteRegStr HKCU "${ARP}" "InstallLocation" "$INSTDIR"
   WriteRegDWORD HKCU "${ARP}" "CreatedDirectory" $3
   WriteRegStr HKCU "${ARP}" "DisplayIcon" "$INSTDIR\PukeyDesk.exe"

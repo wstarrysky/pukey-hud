@@ -25,7 +25,7 @@ def ptr(buf, p=0):
 
 
 class Runtime:
-    def __init__(self):
+    def __init__(self, *, allow_minimized=False):
         from .desktop import game_window
 
         # A standalone panel has no worker-provided absolute installation path.
@@ -33,8 +33,8 @@ class Runtime:
         image = GAME
         if not image.is_absolute():
             from tools.desk_engine import _image
-            image = _image()
-        user, game = game_window()
+            image = _image(allow_minimized=True) if allow_minimized else _image()
+        user, game = game_window(allow_minimized=True) if allow_minimized else game_window()
         pid = w.DWORD()
         user.GetWindowThreadProcessId(w.HWND(game), c.byref(pid))
         self.pid = pid.value

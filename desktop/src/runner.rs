@@ -11,7 +11,8 @@ use std::{
     os::windows::{io::AsRawHandle, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc::Sender,
+    sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError},
+    time::Duration,
 };
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE},
@@ -166,21 +167,99 @@ impl Challenge {
         })
     }
 
+    fn probe_pid(v: &Value) -> Res<u32> {
+        v["pid"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&pid| pid > 0)
+            .ok_or_else(|| "恢复检查未确认游戏进程".into())
+    }
+
     pub fn resume_probe(
         root: &Path,
         invoke_worker: impl FnOnce(&str, &Path, &Value) -> Res<Value>,
     ) -> Res<Self> {
         let v = invoke_worker("resume_probe", root, &json!({}))?;
-        let pid = v["pid"]
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-            .ok_or("恢复检查未确认游戏进程")?;
+        let pid = Self::probe_pid(&v)?;
+        if v.get("waiting").is_some() && v["waiting"] != false {
+            return Err("恢复检查尚未就绪".into());
+        }
         let round = v["round"]
             .as_u64()
             .and_then(|n| u32::try_from(n).ok())
             .ok_or("恢复检查未确认场次")?;
         let step = v["step"].as_str().ok_or("恢复检查未确认起点")?;
         Self::checked(pid, round, step)
+    }
+
+    // Some viewport transitions surface as a worker error before the probe
+    // can return a structured waiting reply. Never retry a driver command.
+    fn transient_probe_error(message: &str) -> Option<&'static str> {
+        match message
+            .strip_prefix("助手无法完成请求。")
+            .unwrap_or(message)
+        {
+            "没有唯一游戏视口"
+            | "视口正在切换"
+            | "界面挂载已变化"
+            | "界面对象已替换"
+            | "界面对象已失效" => Some("游戏视口正在切换，等待画面稳定"),
+            "焦点正在切换"
+            | "可见文字已更新"
+            | "界面正在切换"
+            | "界面未稳定"
+            | "不能核实活动菜单" => Some("正在核对当前菜单和操作焦点"),
+            "请先进入对局" => Some("等待进入挑战对局或酒吧"),
+            _ => None,
+        }
+    }
+
+    // The worker is read-only. Only the UI can consume a successful probe and
+    // start driving. Dropping the cancellation sender also wakes the timer.
+    pub fn wait_for_resume(
+        root: &Path,
+        was_stopped: bool,
+        tx: &Sender<Update>,
+        cancel: &Receiver<()>,
+        mut invoke_worker: impl FnMut(&str, &Path, &Value) -> Res<Value>,
+    ) -> Res<Self> {
+        let mut game = None;
+        Self::resume_probe(root, |cmd, path, args| loop {
+            if cancel.try_recv() != Err(TryRecvError::Empty) {
+                return Err("已停止等待".into());
+            }
+            if Self::empty_stop(root)? != was_stopped {
+                return Err("停止标记已变化，未接管".into());
+            }
+            let reply = invoke_worker(cmd, path, args);
+            if cancel.try_recv() != Err(TryRecvError::Empty) {
+                return Err("已停止等待".into());
+            }
+            let reason = match reply {
+                Ok(v) => {
+                    let pid = Self::probe_pid(&v)?;
+                    if *game.get_or_insert(pid) != pid {
+                        return Err("游戏进程已改变，请重新恢复驾驶".into());
+                    }
+                    if v["waiting"] != true {
+                        return Ok(v);
+                    }
+                    v["reason"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or("等待检查缺少原因")?
+                        .to_owned()
+                }
+                Err(error) => Self::transient_probe_error(&error.to_string())
+                    .ok_or(error)?
+                    .to_owned(),
+            };
+            tx.send(Update::Info(reason)).map_err(|_| "已停止等待")?;
+            if cancel.recv_timeout(Duration::from_millis(1500)) != Err(RecvTimeoutError::Timeout) {
+                return Err("已停止等待".into());
+            }
+        })
     }
 
     // Called only by an explicit resume action. Never clear a nonempty user STOP.
@@ -494,6 +573,145 @@ mod tests {
         ] {
             assert!(parse(&["--challenge", "7", "6", step]).unwrap().is_some());
         }
+    }
+
+    #[test]
+    fn transition_error_retries_only_the_read_only_probe() {
+        let root = std::env::temp_dir().join(format!("resume-absent-{}", std::process::id()));
+        let (tx, updates) = std::sync::mpsc::channel();
+        let (_cancel, cancelled) = std::sync::mpsc::channel();
+        let mut calls = 0;
+        let request = Challenge::wait_for_resume(&root, false, &tx, &cancelled, |cmd, _, _| {
+            assert_eq!(cmd, "resume_probe");
+            calls += 1;
+            match calls {
+                1 => Err("助手无法完成请求。没有唯一游戏视口".into()),
+                2 => Ok(json!({"pid":7,"round":4,"step":"continue"})),
+                _ => panic!("unexpected retry"),
+            }
+        })
+        .unwrap();
+        assert!(matches!(updates.try_recv(), Ok(Update::Info(s)) if s.contains("视口")));
+        let mut attempts = 0;
+        let result = request.run(&root, |cmd, _, _| {
+            assert_eq!(cmd, "challenge");
+            attempts += 1;
+            Err("助手无法完成请求。没有唯一游戏视口".into())
+        });
+        assert!(result.is_err());
+        assert_eq!((calls, attempts), (2, 1));
+    }
+
+    #[test]
+    fn broken_records_and_unverified_game_do_not_retry() {
+        let root = std::env::temp_dir().join(format!("resume-absent-{}", std::process::id()));
+        let (tx, updates) = std::sync::mpsc::channel();
+        let (_cancel, cancelled) = std::sync::mpsc::channel();
+        for text in [
+            "助手无法完成请求。上一段操作记录不完整",
+            "助手无法完成请求。游戏版本不匹配",
+            "视口挂载表不可核验",
+            "界面正在切换，数据损坏",
+            "游戏窗口进程变化",
+        ] {
+            let mut calls = 0;
+            let result = Challenge::wait_for_resume(&root, false, &tx, &cancelled, |_, _, _| {
+                calls += 1;
+                assert_eq!(calls, 1);
+                Err(text.into())
+            });
+            assert_eq!(result.err().unwrap().to_string(), text);
+        }
+        assert!(updates.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_transient_error_does_not_forget_the_first_game() {
+        let root = std::env::temp_dir().join(format!("resume-absent-{}", std::process::id()));
+        let (tx, _updates) = std::sync::mpsc::channel();
+        let (_cancel, cancelled) = std::sync::mpsc::channel();
+        let mut calls = 0;
+        let result = Challenge::wait_for_resume(&root, false, &tx, &cancelled, |_, _, _| {
+            calls += 1;
+            match calls {
+                1 => Ok(json!({"waiting":true,"pid":7,"reason":"正在进入酒吧"})),
+                2 => Err("焦点正在切换".into()),
+                3 => Ok(json!({"pid":8,"round":1,"step":"lobby"})),
+                _ => panic!("changed PID"),
+            }
+        });
+        assert!(result.err().unwrap().to_string().contains("进程已改变"));
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn resume_rechecks_a_waiting_game_and_reports_why() {
+        let root = std::env::temp_dir().join(format!("resume-absent-{}", std::process::id()));
+        let (tx, updates) = std::sync::mpsc::channel();
+        let (_cancel, cancelled) = std::sync::mpsc::channel();
+        let mut calls = 0;
+        let req = Challenge::wait_for_resume(&root, false, &tx, &cancelled, |cmd, _, args| {
+            assert_eq!(cmd, "resume_probe");
+            assert_eq!(args, &json!({}));
+            calls += 1;
+            match calls {
+                1 => Ok(json!({"waiting":true,"reason":"等首轮酒单","pid":7})),
+                2 => Ok(json!({"pid":7,"round":1,"step":"offer"})),
+                _ => unreachable!(),
+            }
+        })
+        .unwrap();
+        assert!(matches!(updates.try_recv(), Ok(Update::Info(s)) if s.contains("等首轮酒单")));
+        assert_eq!(
+            (calls, req.pid, req.round, req.step.as_str()),
+            (2, 7, 1, "offer")
+        );
+    }
+
+    #[test]
+    fn resume_rejects_switched_process_or_incomplete_wait() {
+        let root = std::env::temp_dir().join(format!("resume-absent-{}", std::process::id()));
+        let (tx, _updates) = std::sync::mpsc::channel();
+        let (_cancel, cancelled) = std::sync::mpsc::channel();
+        for v in [
+            json!({"waiting":true,"pid":7}),
+            json!({"waiting":true,"pid":0,"reason":"切换中"}),
+        ] {
+            assert!(
+                Challenge::wait_for_resume(&root, false, &tx, &cancelled, |_, _, _| Ok(v.clone()))
+                    .is_err()
+            );
+        }
+        let mut calls = 0;
+        let result = Challenge::wait_for_resume(&root, false, &tx, &cancelled, |_, _, _| {
+            calls += 1;
+            match calls {
+                1 => Ok(json!({"waiting":true,"pid":7,"reason":"切换中"})),
+                2 => Ok(json!({"pid":8,"round":1,"step":"lobby"})),
+                _ => unreachable!(),
+            }
+        });
+        assert!(result.is_err());
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn cancel_during_probe_discards_ready_result() {
+        let root = std::env::temp_dir().join(format!("resume-absent-{}", std::process::id()));
+        let (tx, _updates) = std::sync::mpsc::channel();
+        let (cancel, cancelled) = std::sync::mpsc::channel();
+        let result = Challenge::wait_for_resume(&root, false, &tx, &cancelled, |_, _, _| {
+            cancel.send(()).unwrap();
+            Ok(json!({"pid":7,"round":1,"step":"lobby"}))
+        });
+        assert!(result.is_err());
+        drop(cancel);
+        assert!(
+            Challenge::wait_for_resume(&root, false, &tx, &cancelled, |_, _, _| panic!(
+                "late probe"
+            ))
+            .is_err()
+        );
     }
 
     #[test]

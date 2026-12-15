@@ -29,7 +29,7 @@ pub struct ChallengeHud {
     motion: bool,
 }
 
-fn anchor(pid: u32, scale: f32) -> Pos2 {
+fn position(pid: u32, scale: f32, manual: bool) -> Option<Pos2> {
     // Use the verified Chinese game window only if it belongs to this challenge.
     let mut rect = RECT::default();
     let mut owner = 0;
@@ -42,16 +42,20 @@ fn anchor(pid: u32, scale: f32) -> Pos2 {
             || GetWindowThreadProcessId(hwnd, &mut owner) == 0
             || owner != pid
             || IsIconic(hwnd) != 0
+            || (manual && IsWindowVisible(hwnd) == 0)
             || GetWindowRect(hwnd, &mut rect) == 0
         {
+            if manual {
+                return None;
+            }
             rect = RECT::default();
             rect.right = GetSystemMetrics(SM_CXSCREEN);
         }
     }
-    pos2(
+    Some(pos2(
         (rect.right as f32 / scale - WIDTH - 22.).max(rect.left as f32 / scale),
         rect.top as f32 / scale + 31.,
-    )
+    ))
 }
 
 fn builder(at: Pos2) -> ViewportBuilder {
@@ -127,7 +131,7 @@ impl ChallengeHud {
         let hud = self.clone();
         ctx.show_viewport_deferred(
             ViewportId::from_hash_of("pukey-challenge-hud"),
-            builder(anchor(self.pid, ctx.pixels_per_point())),
+            builder(position(self.pid, ctx.pixels_per_point(), false).unwrap()),
             move |ctx, class| {
                 if class == ViewportClass::Embedded {
                     return;
@@ -145,11 +149,58 @@ impl ChallengeHud {
                     } else {
                         0.
                     };
-                    render(ui.painter(), rect, &p, hud.opacity, t);
+                    render(ui.painter(), rect, &p, hud.opacity, t, false);
                 });
             },
         );
     }
+}
+
+pub fn show_manual(ctx: &Context, shared: &crate::watch::Shared, opacity: u8, motion: bool) {
+    use crate::watch::{View, HUD_ID};
+    let View::Live(current) = shared.view() else {
+        return;
+    };
+    let Some(at) = position(current.pid, ctx.pixels_per_point(), true) else {
+        return;
+    };
+    let feed = shared.clone();
+    ctx.show_viewport_deferred(
+        ViewportId::from_hash_of(HUD_ID),
+        builder(at).with_title("PUKEY · 实时建议"),
+        move |ctx, class| {
+            if class == ViewportClass::Embedded {
+                return;
+            }
+            // The HUD can repaint while the desktop's main window is minimized.
+            // Recheck the game and latest frame independently of that window.
+            ctx.request_repaint_after(Duration::from_millis(150));
+            let View::Live(advice) = feed.view() else {
+                return;
+            };
+            let Some(pos) = position(advice.pid, ctx.pixels_per_point(), true) else {
+                return;
+            };
+            if ctx.input(|i| {
+                i.viewport()
+                    .outer_rect
+                    .is_some_and(|r| r.min.distance(pos) > 2.)
+            }) {
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
+            }
+            CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                let t = if motion { ctx.input(|i| i.time) } else { 0. };
+                render(
+                    ui.painter(),
+                    ui.available_rect_before_wrap(),
+                    &advice.hud,
+                    opacity,
+                    t,
+                    true,
+                );
+            });
+        },
+    );
 }
 
 fn backing(percent: u8) -> Color32 {
@@ -192,7 +243,7 @@ fn phase_name(p: &Value) -> &str {
     }
 }
 
-fn render(p: &Painter, bounds: Rect, data: &Value, opacity: u8, time: f64) {
+fn render(p: &Painter, bounds: Rect, data: &Value, opacity: u8, time: f64, manual: bool) {
     let compact = !data["player"].is_number() && !data["opponent"].is_number();
     let h = if compact { 86. } else { HEIGHT };
     let o = bounds.min;
@@ -254,7 +305,7 @@ fn render(p: &Painter, bounds: Rect, data: &Value, opacity: u8, time: f64) {
     p.text(
         at(35., 22.),
         Align2::LEFT_CENTER,
-        "PUKEY",
+        if manual { "手动建议" } else { "PUKEY" },
         FontId::proportional(15.),
         INK,
     );
@@ -357,7 +408,7 @@ pub fn preview(ui: &mut Ui, percent: u8) {
         "drinks":[1,5,5], "lives":0, "coins":937, "win":0.76667, "loss":0.0
     });
     let (rect, _) = ui.allocate_exact_size(vec2(WIDTH, HEIGHT), Sense::hover());
-    render(ui.painter(), rect, &sample, percent, 0.);
+    render(ui.painter(), rect, &sample, percent, 0., false);
 }
 
 #[cfg(test)]
@@ -421,7 +472,7 @@ mod tests {
                 },
                 |ctx| {
                     CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
-                        render(ui.painter(), bounds, &data, 30, 0.);
+                        render(ui.painter(), bounds, &data, 30, 0., false);
                     });
                 },
             );
@@ -442,6 +493,35 @@ mod tests {
             assert!(elided);
             assert_eq!(loss, !compact);
         }
+    }
+
+    #[test]
+    fn manual_hud_renders_only_the_supplied_message() {
+        let ctx = Context::default();
+        let bounds = Rect::from_min_size(Pos2::ZERO, vec2(WIDTH, HEIGHT));
+        let data = json!({"message":"fresh advice", "turn": 2, "round":7});
+        let output = ctx.run(
+            RawInput {
+                screen_rect: Some(bounds),
+                ..Default::default()
+            },
+            |ctx| {
+                CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                    render(ui.painter(), bounds, &data, 88, 0., true);
+                });
+            },
+        );
+        let text = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(text.contains(&"手动建议"));
+        assert!(text.contains(&"fresh advice"));
+        assert!(!text.contains(&"PUKEY"));
     }
 
     #[test]

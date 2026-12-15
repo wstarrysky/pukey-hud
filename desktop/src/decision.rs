@@ -22,6 +22,7 @@ const OUTCOMES: [(&str, &str, Color32); 4] = [
 #[derive(Default)]
 pub struct Graph {
     frame: Value,
+    observer: Option<std::sync::Arc<crate::watch::Advice>>,
     selected: usize,
     read_at: Option<Instant>,
     started: Option<SystemTime>,
@@ -144,6 +145,26 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn manual_graph_keeps_the_selection_until_change_and_clears_on_handoff() {
+        let mut graph = Graph::default();
+        let advice = std::sync::Arc::new(crate::watch::Advice {
+            pid: 7,
+            frame: json!({"state":{"round":1,"turn":1},"decision":{"title":"manual"},
+                         "source":"live","observer":true,"options":[]}),
+            hud: json!({"message":"manual"}),
+        });
+        graph.observe(&advice);
+        graph.selected = 2;
+        graph.observe(&advice);
+        assert_eq!(graph.selected, 2);
+        assert_eq!(graph.frame["decision"]["title"], "manual");
+        graph.begin();
+        assert!(graph.frame.is_null());
+        assert!(graph.observer.is_none());
+        assert!(graph.started.is_some());
+        assert_eq!(graph.selected, 0);
+    }
+    #[test]
     fn native_view_switches_comparison_without_changing_advice_or_opening_urls() {
         let mut graph = Graph {
             frame: json!({
@@ -192,10 +213,24 @@ mod tests {
 }
 impl Graph {
     pub fn begin(&mut self) {
+        *self = Self::default();
         self.started = Some(SystemTime::now());
-        self.read_at = None;
+    }
+    pub fn observe(&mut self, advice: &std::sync::Arc<crate::watch::Advice>) {
+        if self
+            .observer
+            .as_ref()
+            .is_some_and(|prev| std::sync::Arc::ptr_eq(prev, advice))
+        {
+            return;
+        }
+        self.observer = Some(advice.clone());
+        self.set_frame(advice.frame.clone());
     }
     fn refresh(&mut self, root: &Path) {
+        if self.observer.is_some() {
+            return;
+        }
         if self
             .read_at
             .is_some_and(|t| t.elapsed() < Duration::from_millis(110))
@@ -210,7 +245,7 @@ impl Graph {
         let Ok(time) = meta.modified() else {
             return;
         };
-        if self.updated == Some(time) || meta.len() > 8_388_608 {
+        if Some(time) < self.started || self.updated == Some(time) || meta.len() > 8_388_608 {
             return;
         }
         let Some(frame) = fs::read(path)
@@ -225,6 +260,10 @@ impl Graph {
         {
             return;
         }
+        self.set_frame(frame);
+        self.updated = Some(time);
+    }
+    fn set_frame(&mut self, frame: Value) {
         let s = &frame["state"];
         let old = &self.frame["state"];
         if ["round", "level", "turn", "phase"]
@@ -235,7 +274,6 @@ impl Graph {
             self.selected = recommended(&frame).filter(|&i| i < 5).unwrap_or(0);
         }
         self.frame = frame;
-        self.updated = Some(time);
     }
     pub fn hero(
         &mut self,
@@ -246,7 +284,12 @@ impl Graph {
         running: bool,
     ) {
         self.refresh(root);
-        let progress = if running {
+        let progress = if running
+            && fs::metadata(root.join("progress.json"))
+                .and_then(|m| m.modified())
+                .ok()
+                >= self.started
+        {
             fs::read(root.join("progress.json"))
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
@@ -261,6 +304,12 @@ impl Graph {
                 "酒吧准备",
                 progress["message"].as_str().unwrap_or("核对站位"),
                 "等待入座后刷新下方对局路径",
+            )
+        } else if self.observer.is_some() {
+            (
+                "实时建议 · 手动操作",
+                d["title"].as_str().unwrap_or("等待可操作局面"),
+                d["reason"].as_str().unwrap_or("只读观察，不向游戏发送操作"),
             )
         } else if self.frame["stop"] == "settlement" {
             (
@@ -293,7 +342,7 @@ impl Graph {
             ui.label(RichText::new(heading).size(15.).strong().color(ROSE));
             if pending {
                 ui.label(RichText::new(format!("第 {} 场", num(&progress["round"]))).color(GOLD));
-            } else if !running {
+            } else if !running && self.observer.is_none() {
                 ui.label(RichText::new("最近一帧").size(13.).color(NOTE));
             }
         });
@@ -312,7 +361,9 @@ impl Graph {
         });
         let stopped =
             !running || f["stop"].as_str().is_some_and(|v| !v.is_empty()) || f["stop"] == true;
-        let state = if stopped {
+        let state = if self.observer.is_some() {
+            "只读观察"
+        } else if stopped {
             "已暂停 · 最近一帧"
         } else if !fresh {
             "等待更新 · 最近一帧"
@@ -320,7 +371,13 @@ impl Graph {
             "驾驶中"
         };
         ui.horizontal(|ui| {
-            ui.label(RichText::new(state).color(if stopped || !fresh { GOLD } else { MINT }));
+            ui.label(RichText::new(state).color(
+                if self.observer.is_none() && (stopped || !fresh) {
+                    GOLD
+                } else {
+                    MINT
+                },
+            ));
             if !s.is_null() {
                 let phase = match s["phase"].as_str().unwrap_or("—") {
                     "play" => "出牌",
